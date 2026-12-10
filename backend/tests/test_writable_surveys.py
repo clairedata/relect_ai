@@ -42,7 +42,7 @@ def _gateway(writable: frozenset[int], with_write_engine: bool = True):
 def test_settings_parse_writable_survey_ids():
     s = Settings(askia_writable_survey_ids="148, 12;x, ")
     assert s.writable_survey_ids == frozenset({148, 12})
-    assert Settings().writable_survey_ids == frozenset()
+    assert Settings(askia_writable_survey_ids="").writable_survey_ids == frozenset()
 
 
 def test_table_must_belong_to_the_survey():
