@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+
+# Environment & local DBs
+.env
+.env.local
+*.db
+*.sqlite3
+
+# Logs
+*.log
+*.db-wal
+*.db-shm
+*.db-journal
+
+# TypeScript build info
+*.tsbuildinfo
