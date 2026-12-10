@@ -1,14 +1,14 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
-import { Loader2, RefreshCw, Send, SlidersHorizontal, Sparkles } from "lucide-react";
+import { RefreshCw, SlidersHorizontal, Sparkles } from "lucide-react";
 import type { MatrixColumn } from "@/lib/types";
+import { Button, inputClass, textareaClass } from "@/components/ui";
 
 export type PromptTargetScope = "ALL" | "QUESTION" | "INTERVIEW";
 
 interface GlobalAIPromptBarProps {
   surveyId: number | null;
-  isDemoMode: boolean;
   busy: boolean;
   aiCommandRunning: boolean;
   promptScope: PromptTargetScope;
@@ -21,9 +21,9 @@ interface GlobalAIPromptBarProps {
   onReanalyzeWithPrompt: (studyPrompt: string) => Promise<boolean>;
 }
 
+/** Isolated component: typing here never re-renders the review table. */
 export const GlobalAIPromptBar = memo(function GlobalAIPromptBar({
   surveyId,
-  isDemoMode,
   busy,
   aiCommandRunning,
   promptScope,
@@ -35,164 +35,107 @@ export const GlobalAIPromptBar = memo(function GlobalAIPromptBar({
   onRunGlobalCommand,
   onReanalyzeWithPrompt,
 }: GlobalAIPromptBarProps) {
-  const [promptInstruction, setPromptInstruction] = useState("");
+  const [instruction, setInstruction] = useState("");
   const [showStudyPrompt, setShowStudyPrompt] = useState(false);
   const [studyPrompt, setStudyPrompt] = useState("");
 
   useEffect(() => {
-    if (surveyId === null) {
-      setStudyPrompt("");
-      return;
-    }
-    const saved = window.localStorage.getItem(`askia_qc_prompt_${surveyId}`);
-    setStudyPrompt(saved ?? "");
+    setStudyPrompt(
+      surveyId === null ? "" : window.localStorage.getItem(`askia_qc_prompt_${surveyId}`) ?? ""
+    );
   }, [surveyId]);
+
+  const canSend = !busy && !aiCommandRunning && instruction.trim().length >= 3;
+  const hasStudyPrompt = studyPrompt.trim().length > 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const instr = promptInstruction.trim();
-    if (instr.length < 3 || aiCommandRunning || busy) return;
-    const ok = await onRunGlobalCommand(instr);
-    if (ok) {
-      setPromptInstruction("");
-    }
+    if (!canSend) return;
+    if (await onRunGlobalCommand(instruction.trim())) setInstruction("");
   };
-
-  const handleApplyStudyPrompt = async () => {
-    const ok = await onReanalyzeWithPrompt(studyPrompt);
-    if (ok) {
-      setShowStudyPrompt(false);
-    }
-  };
-
-  const canSend = !busy && !aiCommandRunning && promptInstruction.trim().length >= 3;
 
   return (
-    <>
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-500/60 bg-[#181B23] px-3 py-2 shadow-[0_0_24px_rgba(99,102,241,0.12)]"
-      >
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-gray-400">Cible :</span>
-          <select
-            value={promptScope === "QUESTION" ? promptColumnKey : promptScope}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === "ALL") {
-                onChangeTarget("ALL", "");
-              } else if (val === "INTERVIEW") {
-                onChangeTarget("INTERVIEW", "");
-              } else {
-                onChangeTarget("QUESTION", val);
-              }
-            }}
-            className="rounded-lg border border-[#2A2F3D] bg-[#0F1117] px-2.5 py-1.5 text-xs font-medium text-gray-200 focus:border-[#6366F1] focus:outline-none"
-          >
-            <option value="ALL">[Toutes les questions]</option>
-            {activeInterviewLabel && (
-              <option value="INTERVIEW">[Interview active : {activeInterviewLabel}]</option>
-            )}
-            {controllableColumns.map((col) => (
-              <option key={col.column_key} value={col.column_key}>
-                [{col.shortcut}]
-              </option>
-            ))}
-          </select>
+    <div className="space-y-3">
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 text-sm font-medium text-ink-700">
+          <Sparkles className="h-4 w-4 text-brand-600" />
+          Instruction IA
         </div>
-
-        <button
-          type="submit"
-          disabled={!canSend}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#7C3AED] to-[#6366F1] px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+        <select
+          aria-label="Réponses concernées par l'instruction"
+          value={promptScope === "QUESTION" ? promptColumnKey : promptScope}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val === "ALL" || val === "INTERVIEW") onChangeTarget(val, "");
+            else onChangeTarget("QUESTION", val);
+          }}
+          className={`${inputClass} w-auto max-w-56`}
         >
-          {aiCommandRunning ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Sparkles className="h-3.5 w-3.5" />
-          )}
-          Demander une modif globale à l&apos;IA (Interview / Étude)
-        </button>
-
+          <option value="ALL">Toutes les questions</option>
+          {activeInterviewLabel && <option value="INTERVIEW">{activeInterviewLabel}</option>}
+          {controllableColumns.map((col) => (
+            <option key={col.column_key} value={col.column_key}>
+              {col.shortcut}
+            </option>
+          ))}
+        </select>
         <input
           ref={inputRef}
-          type="text"
-          value={promptInstruction}
+          value={instruction}
           disabled={aiCommandRunning}
-          onChange={(e) => setPromptInstruction(e.target.value)}
-          placeholder="Ex: Recoder tous les synonymes de livraison lente en Code 3..."
-          className="min-w-[240px] flex-1 rounded-lg border border-[#2A2F3D] bg-[#0F1117] px-3 py-1.5 text-xs text-gray-100 placeholder-gray-500 focus:border-[#6366F1] focus:outline-none disabled:opacity-60"
+          onChange={(e) => setInstruction(e.target.value)}
+          placeholder="Ex. : remplacer « RAS » par « Rien à signaler » ; recoder les synonymes de livraison lente…"
+          className={`${inputClass} min-w-64 flex-1`}
         />
-
-        <button
-          type="submit"
-          disabled={!canSend}
-          className="inline-flex items-center gap-1 rounded-lg border border-[#2A2F3D] bg-[#232734] px-3 py-1.5 text-xs font-semibold text-gray-200 hover:border-[#6366F1] hover:text-white disabled:opacity-40"
+        <Button type="submit" variant="primary" disabled={!canSend} loading={aiCommandRunning}>
+          Appliquer
+        </Button>
+        <Button
+          variant={hasStudyPrompt ? "secondary" : "ghost"}
+          icon={<SlidersHorizontal className="h-4 w-4" />}
+          onClick={() => setShowStudyPrompt((v) => !v)}
+          aria-expanded={showStudyPrompt}
+          title="Règles permanentes appliquées à chaque analyse de cette étude"
         >
-          {aiCommandRunning ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Send className="h-3.5 w-3.5" />
-          )}
-          {aiCommandRunning ? "Traitement..." : "Envoyer"}
-        </button>
-
-        {!isDemoMode && (
-          <button
-            type="button"
-            onClick={() => setShowStudyPrompt((v) => !v)}
-            title="Définir des consignes IA permanentes pour la ré-analyse du lot (ex: champs téléphone valides)"
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-              showStudyPrompt || studyPrompt.trim()
-                ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
-                : "border-[#2A2F3D] bg-[#0F1117] text-gray-300 hover:border-[#6366F1] hover:text-white"
-            }`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            Consignes IA{studyPrompt.trim() ? " •" : ""}
-          </button>
-        )}
+          Consignes{hasStudyPrompt ? " (actives)" : ""}
+        </Button>
       </form>
+      <p className="text-xs text-ink-500">
+        L&apos;instruction ne modifie que les réponses non relues ; les nouvelles propositions restent à
+        valider.
+      </p>
 
-      {showStudyPrompt && !isDemoMode && (
-        <div className="rounded-xl border border-indigo-500/50 bg-[#181B23] p-3 text-xs shadow-lg">
-          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-white">
-              Consignes / Prompt d&apos;analyse IA pour cette étude (appliqué lors de la ré-analyse)
-            </span>
-            <span className="text-[11px] text-gray-400">
-              Ex : &quot;Les numéros de téléphone à 10 chiffres sont valides (CLEAN) ; conserver // CT&quot;
-            </span>
-          </div>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <textarea
-              rows={2}
-              value={studyPrompt}
-              onChange={(e) => setStudyPrompt(e.target.value)}
-              placeholder="Saisissez vos règles métier pour affiner la détection IA (ex: Ne pas signaler les téléphones, codes postaux, noms propres ; ne pas corriger les sigles)..."
-              className="flex-1 rounded-lg border border-[#2A2F3D] bg-[#0F1117] px-3 py-2 text-xs text-gray-100 placeholder-gray-500 focus:border-[#6366F1] focus:outline-none"
-            />
-            <div className="flex shrink-0 flex-col gap-1.5">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleApplyStudyPrompt()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#7C3AED] to-[#6366F1] px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
-                Appliquer &amp; Relancer l&apos;analyse IA
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowStudyPrompt(false)}
-                className="rounded-lg border border-[#2A2F3D] bg-[#232734] px-3 py-1 text-[11px] text-gray-300 hover:text-white"
-              >
-                Fermer
-              </button>
-            </div>
+      {showStudyPrompt && (
+        <div className="rounded-md border border-line bg-surface-50 p-3">
+          <label className="mb-1.5 block text-xs font-medium text-ink-700" htmlFor="study-prompt">
+            Consignes d&apos;analyse pour cette étude
+          </label>
+          <textarea
+            id="study-prompt"
+            rows={3}
+            value={studyPrompt}
+            onChange={(e) => setStudyPrompt(e.target.value)}
+            placeholder="Ex. : ne pas signaler les téléphones, codes postaux et noms propres ; ne pas corriger les sigles."
+            className={textareaClass}
+          />
+          <div className="mt-2 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setShowStudyPrompt(false)}>
+              Fermer
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              icon={<RefreshCw className="h-3.5 w-3.5" />}
+              onClick={() =>
+                void onReanalyzeWithPrompt(studyPrompt).then((ok) => ok && setShowStudyPrompt(false))
+              }
+            >
+              Enregistrer et relancer l&apos;analyse
+            </Button>
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 });

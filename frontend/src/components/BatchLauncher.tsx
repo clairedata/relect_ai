@@ -1,46 +1,51 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { ArrowRight, CheckSquare, Play, RefreshCw, ShieldCheck, Sparkles, Square } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Search, Sparkles } from "lucide-react";
 import { qcApi } from "@/lib/api";
 import type { Batch, OpenQuestion, Survey } from "@/lib/types";
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  CardHeader,
+  EmptyState,
+  Field,
+  PageHeader,
+  inputClass,
+  textareaClass,
+} from "@/components/ui";
 
 interface BatchLauncherProps {
   username: string;
-  currentBatch: Batch | null;
-  totalBatchCount: number;
   onBatchCreated: (batch: Batch) => void;
-  onOpenReview: (batchId: number) => void;
-  onOpenAllBatches: () => void;
-  onRefreshBatches: () => Promise<void>;
 }
 
-const STATUS_BADGE: Record<Batch["status"], string> = {
-  EXTRACTING: "border-white/10 bg-white/10 text-zinc-200",
-  ANALYZING_AI: "border-indigo-400/30 bg-indigo-500/20 text-[#9aa7ff] animate-pulse",
-  READY_FOR_REVIEW: "border-orange-400/30 bg-orange-500/20 text-orange-300",
-  COMPLETED: "border-emerald-400/30 bg-emerald-500/20 text-emerald-300",
-};
+type QuestionScope = "entered" | "with_list" | "all";
 
-export function BatchLauncher({
-  username,
-  currentBatch,
-  totalBatchCount,
-  onBatchCreated,
-  onOpenReview,
-  onOpenAllBatches,
-  onRefreshBatches,
-}: BatchLauncherProps) {
+const SCOPES: { value: QuestionScope; label: string }[] = [
+  { value: "entered", label: "Saisies + Autres précisez" },
+  { value: "with_list", label: "+ Champs fiche" },
+  { value: "all", label: "Toutes" },
+];
+
+const keyOf = (q: OpenQuestion) => `${q.table_name}::${q.column_name}`;
+const isDefaultSelected = (q: OpenQuestion) =>
+  (!q.is_hidden && !q.is_list_field) || Boolean(q.is_autre_precisez);
+
+export function BatchLauncher({ username, onBatchCreated }: BatchLauncherProps) {
   const [surveys, setSurveys] = useState<Survey[]>([]);
+  const [surveyQuery, setSurveyQuery] = useState("");
   const [selectedSurveyId, setSelectedSurveyId] = useState<number | null>(null);
   const [questions, setQuestions] = useState<OpenQuestion[]>([]);
-  const [questionFilter, setQuestionFilter] = useState<"entered" | "with_list" | "all">("entered");
+  const [scope, setScope] = useState<QuestionScope>("entered");
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [loadingSurveys, setLoadingSurveys] = useState(true);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const customPromptRef = useRef<HTMLTextAreaElement | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,14 +53,10 @@ export function BatchLauncher({
     qcApi
       .listSurveys(username)
       .then((list) => {
-        if (cancelled) return;
-        setSurveys(list);
-        if (list.length > 0) {
-          setSelectedSurveyId((prev) => prev ?? list[0].survey_id);
-        }
+        if (!cancelled) setSurveys(list);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Erreur de chargement");
+        if (!cancelled) setError(err instanceof Error ? err.message : "Erreur de chargement des études");
       })
       .finally(() => {
         if (!cancelled) setLoadingSurveys(false);
@@ -66,7 +67,10 @@ export function BatchLauncher({
   }, [username]);
 
   useEffect(() => {
-    if (selectedSurveyId === null) return;
+    if (selectedSurveyId === null) {
+      setQuestions([]);
+      return;
+    }
     let cancelled = false;
     setLoadingQuestions(true);
     setError(null);
@@ -74,21 +78,16 @@ export function BatchLauncher({
       .listOpenQuestions(username, selectedSurveyId, true)
       .then((qs) => {
         if (cancelled) return;
-        setQuestions(qs.filter((q) => !q.is_seed));
-        setSelectedKeys(
-          new Set(
-            qs
-              .filter(
-                (q) =>
-                  !q.is_seed &&
-                  ((!q.is_hidden && !q.is_list_field) || q.is_autre_precisez)
-              )
-              .map((q) => `${q.table_name}::${q.column_name}`)
-          )
-        );
+        const usable = qs.filter((q) => !q.is_seed);
+        setQuestions(usable);
+        setSelectedKeys(new Set(usable.filter(isDefaultSelected).map(keyOf)));
+        if (promptRef.current) {
+          promptRef.current.value =
+            window.localStorage.getItem(`askia_qc_prompt_${selectedSurveyId}`) ?? "";
+        }
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Erreur de chargement");
+        if (!cancelled) setError(err instanceof Error ? err.message : "Erreur de lecture du schéma");
       })
       .finally(() => {
         if (!cancelled) setLoadingQuestions(false);
@@ -98,388 +97,284 @@ export function BatchLauncher({
     };
   }, [username, selectedSurveyId]);
 
-  const toggleKey = (key: string) => {
+  const filteredSurveys = useMemo(() => {
+    const q = surveyQuery.trim().toLowerCase();
+    if (!q) return surveys;
+    return surveys.filter(
+      (s) => s.name.toLowerCase().includes(q) || String(s.survey_id).includes(q)
+    );
+  }, [surveyQuery, surveys]);
+
+  const visibleQuestions = questions.filter((q) => {
+    if (scope === "entered") return isDefaultSelected(q);
+    if (scope === "with_list") return !q.is_hidden || q.is_autre_precisez;
+    return true;
+  });
+
+  const selectedSurvey = surveys.find((s) => s.survey_id === selectedSurveyId) ?? null;
+  const selectedCount = questions.filter((q) => selectedKeys.has(keyOf(q))).length;
+  const responseCount = questions
+    .filter((q) => selectedKeys.has(keyOf(q)))
+    .reduce((acc, q) => acc + (q.response_count ?? 0), 0);
+
+  const toggleKey = (key: string) =>
     setSelectedKeys((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  };
+
+  const allVisibleSelected =
+    visibleQuestions.length > 0 && visibleQuestions.every((q) => selectedKeys.has(keyOf(q)));
+
+  const toggleAllVisible = () =>
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      for (const q of visibleQuestions) {
+        if (allVisibleSelected) next.delete(keyOf(q));
+        else next.add(keyOf(q));
+      }
+      return next;
+    });
 
   const handleLaunch = async () => {
     if (selectedSurveyId === null) return;
-    const chosen = questions.filter((q) =>
-      selectedKeys.has(`${q.table_name}::${q.column_name}`)
-    );
+    const chosen = questions.filter((q) => selectedKeys.has(keyOf(q)));
     if (chosen.length === 0) {
       setError("Sélectionnez au moins une question ouverte à contrôler.");
       return;
     }
-
     setSubmitting(true);
     setError(null);
     try {
-      const trimmedPrompt = (customPromptRef.current?.value ?? "").trim();
-      if (trimmedPrompt) {
-        window.localStorage.setItem(`askia_qc_prompt_${selectedSurveyId}`, trimmedPrompt);
-      }
+      const prompt = (promptRef.current?.value ?? "").trim();
+      const storageKey = `askia_qc_prompt_${selectedSurveyId}`;
+      if (prompt) window.localStorage.setItem(storageKey, prompt);
+      else window.localStorage.removeItem(storageKey);
       const created = await qcApi.createBatch(username, {
         survey_id: selectedSurveyId,
         questions: chosen,
         run_ai_sync: false,
-        custom_prompt: trimmedPrompt || null,
+        custom_prompt: prompt || null,
       });
       onBatchCreated(created);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Échec d'extraction");
+      setError(err instanceof Error ? err.message : "Échec de l'extraction");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const visibleQuestions = questions.filter((q) => {
-    if (q.is_seed) return false;
-    if (questionFilter === "entered") {
-      return (!q.is_hidden && !q.is_list_field) || q.is_autre_precisez;
-    }
-    if (questionFilter === "with_list") {
-      return !q.is_hidden || q.is_autre_precisez;
-    }
-    return true;
-  });
-
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
-      {/* Left card: Extraction configurator */}
-      <section className="rounded-xl border border-[#2A2F3D] bg-[#181B23] p-5 shadow-xl lg:col-span-5">
-        <div className="mb-4">
-          <h2 className="text-base font-semibold text-white">
-            Nouvelle extraction AskiaField
-          </h2>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            Lecture stricte <code className="rounded bg-white/10 px-1.5 py-0.5 text-zinc-200">Completed = 1</code> • Questions ouvertes uniquement
-          </p>
-        </div>
+    <div>
+      <PageHeader
+        title="Nouvelle extraction"
+        description="Seules les interviews terminées (Completed = 1) et les questions ouvertes sont lues dans Askia."
+      />
 
-        {error && (
-          <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+      {error && (
+        <div className="mb-4">
+          <Banner tone="error" onClose={() => setError(null)}>
             {error}
-          </div>
-        )}
-
-        <div className="mb-4">
-          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-            Étude Askia ([CCA].[dbo].[Surveys])
-          </label>
-          <select
-            disabled={loadingSurveys}
-            value={selectedSurveyId ?? ""}
-            onChange={(e) => setSelectedSurveyId(Number(e.target.value))}
-            className="w-full rounded-xl border border-white/15 bg-[#1b1f1e] px-3 py-2.5 text-sm text-white focus:border-indigo-400/60 focus:outline-none"
-          >
-            {surveys.map((s) => (
-              <option key={s.survey_id} value={s.survey_id} className="bg-zinc-900 text-white">
-                #{s.survey_id} — {s.name}
-              </option>
-            ))}
-          </select>
+          </Banner>
         </div>
+      )}
 
-        <div className="mb-4">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-zinc-300">
-              Questions ouvertes ({visibleQuestions.length} / {questions.length})
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                const visibleKeys = visibleQuestions.map((q) => `${q.table_name}::${q.column_name}`);
-                const allSelected = visibleKeys.every((k) => selectedKeys.has(k));
-                setSelectedKeys(allSelected ? new Set() : new Set(visibleKeys));
-              }}
-              className="text-xs font-medium text-[#9aa7ff] hover:text-white"
-            >
-              Tout (dé)cocher
-            </button>
-          </div>
-
-          <div className="mb-2.5 flex flex-wrap gap-1 rounded-full border border-white/10 bg-white/[0.04] p-1 text-[11px] font-medium">
-            <button
-              type="button"
-              onClick={() => setQuestionFilter("entered")}
-              className={`rounded-full px-2.5 py-1 transition ${
-                questionFilter === "entered"
-                  ? "bg-white/15 text-white shadow-xs"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              Saisies (+ Autres_précisez)
-            </button>
-            <button
-              type="button"
-              onClick={() => setQuestionFilter("with_list")}
-              className={`rounded-full px-2.5 py-1 transition ${
-                questionFilter === "with_list"
-                  ? "bg-white/15 text-white shadow-xs"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              + Champs fiche
-            </button>
-            <button
-              type="button"
-              onClick={() => setQuestionFilter("all")}
-              className={`rounded-full px-2.5 py-1 transition ${
-                questionFilter === "all"
-                  ? "bg-white/15 text-white shadow-xs"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              Toutes
-            </button>
-          </div>
-
-          {loadingQuestions ? (
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 text-center text-xs text-zinc-400">
-              Inspection du schéma Askia...
+      <div className="grid gap-5 xl:grid-cols-[320px_minmax(0,1fr)_320px]">
+        {/* 1. Study */}
+        <Card className="flex max-h-[calc(100vh-170px)] flex-col">
+          <CardHeader title="1. Étude" description={`${surveys.length} études disponibles`} />
+          <div className="border-b border-line p-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-ink-400" />
+              <input
+                value={surveyQuery}
+                onChange={(e) => setSurveyQuery(e.target.value)}
+                placeholder="Rechercher par nom ou n°…"
+                className={`${inputClass} pl-9`}
+              />
             </div>
-          ) : (
-            <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-              {visibleQuestions.map((q) => {
-                const key = `${q.table_name}::${q.column_name}`;
-                const checked = selectedKeys.has(key);
+          </div>
+          <div className="min-h-40 flex-1 overflow-y-auto p-2">
+            {loadingSurveys ? (
+              <p className="p-4 text-center text-sm text-ink-500">Chargement des études…</p>
+            ) : filteredSurveys.length === 0 ? (
+              <p className="p-4 text-center text-sm text-ink-500">Aucune étude trouvée.</p>
+            ) : (
+              filteredSurveys.map((s) => {
+                const active = s.survey_id === selectedSurveyId;
                 return (
                   <button
-                    key={key}
+                    key={s.survey_id}
                     type="button"
-                    onClick={() => toggleKey(key)}
-                    className={`flex w-full items-start gap-2.5 rounded-xl border p-3 text-left transition ${
-                      checked
-                        ? "border-indigo-400/50 bg-indigo-500/15"
-                        : "border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"
+                    onClick={() => setSelectedSurveyId(s.survey_id)}
+                    className={`flex w-full items-baseline gap-2 rounded-md px-3 py-2 text-left text-sm transition ${
+                      active
+                        ? "bg-brand-50 font-medium text-brand-900 ring-1 ring-brand-200"
+                        : "text-ink-700 hover:bg-surface-100"
                     }`}
                   >
-                    {checked ? (
-                      <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-[#9aa7ff]" />
-                    ) : (
-                      <Square className="mt-0.5 h-4 w-4 shrink-0 text-zinc-500" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-semibold text-white">
-                          {q.shortcut || q.column_name}
-                        </span>
-                        {q.is_seed && (
-                          <span className="rounded-full bg-indigo-500/25 px-2 py-0.5 text-[10px] font-semibold text-[#a8b3ff]">
-                            SEED
-                          </span>
-                        )}
-                        {q.is_autre_precisez && (
-                          <span className="rounded-full bg-fuchsia-500/25 px-2 py-0.5 text-[10px] font-semibold text-fuchsia-300">
-                            Autres_précisez
-                          </span>
-                        )}
-                        {q.is_list_field && (
-                          <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-zinc-300">
-                            Fiche
-                          </span>
-                        )}
-                        {q.is_hidden && !q.is_seed && !q.is_autre_precisez && (
-                          <span className="rounded-full bg-orange-500/20 px-2 py-0.5 text-[10px] font-semibold text-orange-300">
-                            Masquée
-                          </span>
-                        )}
-                        <span className="rounded bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          {q.column_name}
-                        </span>
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-xs text-zinc-400">
-                        {q.question_label}
-                      </p>
-                    </div>
+                    <span className="w-10 shrink-0 text-xs tabular-nums text-ink-500">
+                      #{s.survey_id}
+                    </span>
+                    <span className="min-w-0 break-words">{s.name}</span>
                   </button>
                 );
-              })}
+              })
+            )}
+          </div>
+        </Card>
+
+        {/* 2. Questions */}
+        <Card className="flex max-h-[calc(100vh-170px)] flex-col">
+          <CardHeader
+            title="2. Questions ouvertes"
+            description={
+              selectedSurvey
+                ? `${visibleQuestions.length} affichée(s) sur ${questions.length}`
+                : "Choisissez d'abord une étude"
+            }
+            actions={
+              selectedSurvey && visibleQuestions.length > 0 ? (
+                <Button size="sm" variant="ghost" onClick={toggleAllVisible}>
+                  {allVisibleSelected ? "Tout décocher" : "Tout cocher"}
+                </Button>
+              ) : undefined
+            }
+          />
+          {selectedSurvey && (
+            <div className="flex gap-1 border-b border-line px-4 py-2.5">
+              {SCOPES.map((s) => (
+                <button
+                  key={s.value}
+                  type="button"
+                  onClick={() => setScope(s.value)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    scope === s.value
+                      ? "bg-ink-900 text-white"
+                      : "text-ink-600 hover:bg-surface-100"
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
             </div>
           )}
-        </div>
-
-        <div className="mb-4">
-          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-            Consignes / Prompt IA pour cette étude (optionnel)
-          </label>
-          <textarea
-            ref={customPromptRef}
-            rows={2}
-            defaultValue=""
-            placeholder="Ex: Ne pas signaler les numéros de téléphone / codes postaux ; ignorer le suffixe // CT ; conserver les sigles..."
-            className="w-full rounded-xl border border-white/15 bg-[#1b1f1e] px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-indigo-400/60 focus:outline-none"
-          />
-        </div>
-
-        <button
-          type="button"
-          disabled={submitting || selectedKeys.size === 0}
-          onClick={handleLaunch}
-          className="flex w-full items-center justify-center gap-2 rounded-full bg-white/15 px-5 py-3 text-sm font-semibold text-white ring-1 ring-white/20 transition hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <Sparkles className="h-4 w-4 text-[#9aa7ff]" />
-          {submitting
-            ? "Extraction en cours..."
-            : `Extraire & lancer l'analyse IA (${selectedKeys.size} question${
-                selectedKeys.size > 1 ? "s" : ""
-              })`}
-        </button>
-      </section>
-
-      {/* Right card: Current Batch */}
-      <section className="rounded-xl border border-[#2A2F3D] bg-[#181B23] p-6 shadow-xl lg:col-span-7">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-fuchsia-400" />
-            <h2 className="text-base font-semibold text-white">
-              Statistiques • Lot en cours
-            </h2>
-          </div>
-          <div className="flex items-center gap-2">
-            {totalBatchCount > 1 && (
-              <button
-                type="button"
-                onClick={onOpenAllBatches}
-                className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/15"
-              >
-                Voir les {totalBatchCount} lots
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
+          <div className="min-h-40 flex-1 overflow-y-auto">
+            {!selectedSurvey ? (
+              <EmptyState
+                title="Aucune étude sélectionnée"
+                description="Sélectionnez une étude dans la liste de gauche pour afficher ses questions ouvertes."
+              />
+            ) : loadingQuestions ? (
+              <p className="p-6 text-center text-sm text-ink-500">Lecture du schéma Askia…</p>
+            ) : visibleQuestions.length === 0 ? (
+              <EmptyState
+                title="Aucune question ouverte"
+                description="Cette étude n'a pas de réponse ouverte saisie sur des interviews terminées."
+              />
+            ) : (
+              <ul className="divide-y divide-line">
+                {visibleQuestions.map((q) => {
+                  const key = keyOf(q);
+                  const checked = selectedKeys.has(key);
+                  return (
+                    <li key={key}>
+                      <button
+                        type="button"
+                        onClick={() => toggleKey(key)}
+                        aria-pressed={checked}
+                        className={`flex w-full items-start gap-3 px-4 py-3 text-left transition ${
+                          checked ? "bg-brand-50/50" : "hover:bg-surface-50"
+                        }`}
+                      >
+                        <span
+                          className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                            checked ? "border-brand-600 bg-brand-600 text-white" : "border-slate-300 bg-white"
+                          }`}
+                        >
+                          {checked && <Check className="h-3 w-3" strokeWidth={3} />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium text-ink-900">
+                              {q.shortcut || q.column_name}
+                            </span>
+                            {q.is_autre_precisez && <Badge tone="violet">Autres précisez</Badge>}
+                            {q.is_list_field && (
+                              <Badge tone="neutral">Fiche · non analysée par l&apos;IA</Badge>
+                            )}
+                            {q.is_hidden && !q.is_autre_precisez && <Badge tone="warning">Masquée</Badge>}
+                          </span>
+                          <span className="mt-0.5 line-clamp-2 block text-xs text-ink-500">
+                            {q.question_label}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
-            <button
-              type="button"
-              onClick={() => void onRefreshBatches()}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/15"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Actualiser
-            </button>
           </div>
-        </div>
+        </Card>
 
-        {!currentBatch ? (
-          <div className="rounded-2xl border border-dashed border-white/15 bg-white/[0.02] p-10 text-center">
-            <Play className="mx-auto mb-2 h-6 w-6 text-zinc-400" />
-            <p className="text-sm font-medium text-zinc-200">Aucun lot extrait pour le moment</p>
-            <p className="mt-1 text-xs text-zinc-400">
-              Sélectionnez une étude à gauche pour extraire les interviews terminées (`Completed = 1`).
+        {/* 3. Launch */}
+        <Card className="h-fit">
+          <CardHeader title="3. Lancement" />
+          <div className="space-y-4 p-5">
+            <dl className="space-y-2 text-sm">
+              <div className="flex justify-between gap-3">
+                <dt className="text-ink-500">Étude</dt>
+                <dd className="text-right font-medium text-ink-900">
+                  {selectedSurvey ? `#${selectedSurvey.survey_id}` : "—"}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-ink-500">Questions</dt>
+                <dd className="font-medium tabular-nums text-ink-900">{selectedCount}</dd>
+              </div>
+              {responseCount > 0 && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-ink-500">Réponses estimées</dt>
+                  <dd className="font-medium tabular-nums text-ink-900">
+                    {responseCount.toLocaleString("fr-FR")}
+                  </dd>
+                </div>
+              )}
+            </dl>
+
+            <Field
+              label="Consignes pour l'IA (facultatif)"
+              hint="Mémorisées pour cette étude et réutilisées lors des relances."
+            >
+              <textarea
+                ref={promptRef}
+                rows={4}
+                disabled={selectedSurveyId === null}
+                placeholder="Ex. : les numéros de téléphone sont valides ; conserver les sigles ; ignorer le suffixe // CT"
+                className={textareaClass}
+              />
+            </Field>
+
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={submitting}
+              disabled={selectedSurveyId === null || selectedCount === 0}
+              icon={<Sparkles className="h-4 w-4" />}
+              onClick={() => void handleLaunch()}
+            >
+              {submitting ? "Extraction en cours…" : "Extraire et analyser"}
+            </Button>
+            <p className="text-xs text-ink-500">
+              L&apos;analyse IA se poursuit en arrière-plan ; vous pouvez commencer la relecture dès
+              l&apos;ouverture du lot.
             </p>
           </div>
-        ) : (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
-              <div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="text-lg font-semibold text-white">
-                    Lot #{currentBatch.batch_id} — {currentBatch.survey_name}
-                  </span>
-                  <span
-                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                      STATUS_BADGE[currentBatch.status]
-                    }`}
-                  >
-                    {currentBatch.status}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-zinc-400">
-                  Étude #{currentBatch.survey_id} • Créé par{" "}
-                  <strong className="text-zinc-200">{currentBatch.created_by}</strong> •{" "}
-                  {new Date(currentBatch.created_at + "Z").toLocaleString("fr-FR")}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => onOpenReview(currentBatch.batch_id)}
-                className="inline-flex items-center gap-2 rounded-full bg-white/15 px-5 py-2.5 text-xs font-semibold text-white ring-1 ring-white/20 transition hover:bg-white/25"
-              >
-                Ouvrir la relecture
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Big Brave-style KPI numbers */}
-            <div className="grid grid-cols-2 gap-6 sm:grid-cols-4">
-              <div>
-                <div className="text-3xl font-bold tracking-tight text-[#ff6b3d]">
-                  {currentBatch.stats.semantic_anomaly + currentBatch.stats.ortho_fix}
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Fautes &amp; anomalies détectées
-                </div>
-              </div>
-              <div>
-                <div className="text-3xl font-bold tracking-tight text-[#8f9eff]">
-                  {currentBatch.stats.incoherent_interviews ?? 0}
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Alertes cohérence globale
-                </div>
-              </div>
-              <div>
-                <div className="text-3xl font-bold tracking-tight text-white">
-                  {currentBatch.stats.total}
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Cellules extraites
-                </div>
-              </div>
-              <div>
-                <div className="text-3xl font-bold tracking-tight text-emerald-400">
-                  {currentBatch.stats.approved + currentBatch.stats.pushed}
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Validées / Poussées
-                </div>
-              </div>
-            </div>
-
-            {/* Detailed pill breakdown */}
-            <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
-              <StatPill label="Anomalies" value={currentBatch.stats.semantic_anomaly} tone="orange" />
-              {(currentBatch.stats.ai_error ?? 0) > 0 && (
-                <StatPill label="Erreurs IA" value={currentBatch.stats.ai_error ?? 0} tone="orange" />
-              )}
-              <StatPill label="Ortho Fix" value={currentBatch.stats.ortho_fix} tone="indigo" />
-              <StatPill label="Propres" value={currentBatch.stats.clean} tone="emerald" />
-              <StatPill label="Validés" value={currentBatch.stats.approved} tone="white" />
-              <StatPill label="Ignorés" value={currentBatch.stats.rejected} tone="muted" />
-              <StatPill label="Poussés SQL" value={currentBatch.stats.pushed} tone="emerald" />
-            </div>
-          </div>
-        )}
-      </section>
-    </div>
-  );
-}
-
-function StatPill({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: number;
-  tone: "orange" | "indigo" | "emerald" | "white" | "muted";
-}) {
-  const styles: Record<typeof tone, string> = {
-    orange: "border-orange-400/20 bg-orange-500/10 text-orange-300",
-    indigo: "border-indigo-400/20 bg-indigo-500/10 text-[#9aa7ff]",
-    emerald: "border-emerald-400/20 bg-emerald-500/10 text-emerald-300",
-    white: "border-white/15 bg-white/[0.06] text-white",
-    muted: "border-white/10 bg-white/[0.03] text-zinc-400",
-  };
-  return (
-    <div className={`rounded-xl border px-2.5 py-2 text-center ${styles[tone]}`}>
-      <div className="text-base font-bold">{value}</div>
-      <div className="text-[10px] font-medium uppercase tracking-wide opacity-80">{label}</div>
+        </Card>
+      </div>
     </div>
   );
 }
