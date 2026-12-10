@@ -36,3 +36,13 @@ Ouvrir `http://localhost:3000`.
   réactive pour les autres relecteurs pendant une extraction ou une analyse.
 - Bouton « Relancer les erreurs IA » : ne réanalyse que les réponses en `AI_ERROR`, sans toucher aux
   décisions humaines.
+
+## Comptes et droits
+
+L'application exige une connexion. Les comptes sont locaux, stockés dans la base tampon. Les mots de passe sont hachés en PBKDF2 et la session passe par un cookie HttpOnly valable 12 h (`AUTH_SESSION_HOURS`).
+
+- **Premier administrateur** : depuis `backend/`, lancez `uv run python scripts/create_user.py <identifiant> --admin`. Le mot de passe est demandé au clavier. Autre possibilité : renseignez `QC_ADMIN_USERNAME` et `QC_ADMIN_PASSWORD` dans `.env` ; le compte est alors créé au démarrage, uniquement si aucun compte n'existe encore.
+- **Relecteur** : voit ses lots et les lots libres. Un lot qu'il crée ou qu'il prend (« Prendre ») disparaît pour les autres relecteurs jusqu'à ce qu'il le libère (« Libérer »).
+- **Administrateur** : voit tous les lots, peut les attribuer à n'importe qui, gère les comptes (écran « Utilisateurs ») et les instructions IA permanentes.
+- **Instructions IA permanentes** (barre latérale, « Instructions IA ») : elles s'ajoutent à chaque analyse et à chaque instruction IA, pour toutes les études. Les consignes propres à une étude s'y ajoutent ensuite.
+- Après 5 échecs de connexion, l'identifiant est bloqué 5 minutes. Derrière HTTPS, mettez `AUTH_COOKIE_SECURE=true`.

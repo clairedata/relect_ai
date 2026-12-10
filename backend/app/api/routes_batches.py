@@ -3,12 +3,15 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.ai.pipeline import run_batch_ai_pipeline_blocking
 from app.ai.providers import LLMProvider
 from app.api.deps import (
+    CurrentUser,
     get_askia_gateway,
+    get_current_account,
     get_current_user,
     get_llm_provider,
     get_staging_session,
@@ -16,10 +19,11 @@ from app.api.deps import (
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.db.askia_gateway import AskiaGateway
-from app.db.models import QCBatch, QCItem
+from app.db.models import QCBatch, QCItem, QCUser
 from app.db.qex_parser import is_seed_question_name
 from app.db.session import get_db_engines
 from app.schemas.qc import AnalyzeBatchIn, BatchCreateIn, BatchOut
+from app.services.access import assign_batch, visible_batches_query
 from app.services.extraction import batch_to_out, create_extraction_batch
 
 logger = get_logger(__name__)
@@ -64,9 +68,36 @@ def schedule_ai_pipeline(
 
 
 @router.get("", response_model=list[BatchOut])
-def list_batches(session: Session = Depends(get_staging_session)) -> list[BatchOut]:
-    batches = session.query(QCBatch).order_by(QCBatch.batch_id.desc()).all()
+def list_batches(
+    session: Session = Depends(get_staging_session),
+    account: CurrentUser = Depends(get_current_account),
+) -> list[BatchOut]:
+    """Reviewers see free batches and their own; administrators see every batch."""
+    batches = visible_batches_query(session, account).order_by(QCBatch.batch_id.desc()).all()
     return [batch_to_out(session, b) for b in batches]
+
+
+class BatchAssignIn(BaseModel):
+    # None = release the batch; a username = take it (self) or assign it (admin)
+    assigned_to: str | None = Field(default=None, max_length=128)
+
+
+@router.post("/{batch_id}/assign", response_model=BatchOut)
+def assign_batch_route(
+    batch_id: int,
+    payload: BatchAssignIn,
+    session: Session = Depends(get_staging_session),
+    account: CurrentUser = Depends(get_current_account),
+) -> BatchOut:
+    assignee = payload.assigned_to.strip().lower() if payload.assigned_to else None
+    if assignee is not None and (
+        session.query(QCUser).filter(QCUser.username == assignee, QCUser.is_active.is_(True)).first()
+        is None
+    ):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Utilisateur inconnu.")
+    batch = assign_batch(session, batch_id, account, assignee)
+    logger.info("batch_assigned", batch_id=batch_id, assigned_to=assignee, by=account.username)
+    return batch_to_out(session, batch)
 
 
 @router.post("", response_model=BatchOut, status_code=status.HTTP_201_CREATED)

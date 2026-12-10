@@ -45,6 +45,7 @@ interface ReviewWorkspaceProps {
   onRefreshBatch: (batchId: number) => Promise<void>;
   onGoToHistory: (surveyId: number) => void;
   onGoToExtract: () => void;
+  onBatchUpdated: (batch: Batch) => void;
 }
 
 type StatusFilter = "ALL" | "UNREVIEWED" | "APPROVED" | "REJECTED" | "PUSHED" | "CONFLICT";
@@ -96,6 +97,7 @@ export function ReviewWorkspace({
   onRefreshBatch,
   onGoToHistory,
   onGoToExtract,
+  onBatchUpdated,
 }: ReviewWorkspaceProps) {
   const [matrix, setMatrix] = useState<BatchMatrix>(EMPTY_MATRIX);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -425,6 +427,24 @@ export function ReviewWorkspace({
     [batch, reanalyze]
   );
 
+  const handleAssign = async (assignee: string | null) => {
+    if (!batch) return;
+    setBusy(true);
+    try {
+      onBatchUpdated(await qcApi.assignBatch(batch.batch_id, assignee));
+      setBanner({
+        tone: "success",
+        message: assignee
+          ? "Lot pris : il n'est plus visible par les autres relecteurs."
+          : "Lot libéré : il redevient visible par tous les relecteurs.",
+      });
+    } catch (err) {
+      showError(err, "Action impossible sur ce lot");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRefreshConflicts = async () => {
     if (!batch) return;
     setBusy(true);
@@ -568,6 +588,13 @@ export function ReviewWorkspace({
             {autoPush && (
               <Badge tone="warning">Étude de test · chaque validation est écrite dans Askia</Badge>
             )}
+            {batch.assigned_to === null ? (
+              <Badge>Lot libre</Badge>
+            ) : batch.assigned_to === username ? (
+              <Badge tone="brand">Pris par vous</Badge>
+            ) : (
+              <Badge tone="violet">Pris par {batch.assigned_to}</Badge>
+            )}
           </div>
           <p className="mt-1 text-sm text-ink-500">
             Lot #{batch.batch_id} · Étude #{batch.survey_id} · extrait par {batch.created_by} le{" "}
@@ -576,6 +603,20 @@ export function ReviewWorkspace({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <BatchSelect batches={batches} value={batch.batch_id} onChange={onSelectBatch} />
+          {batch.assigned_to === null ? (
+            <Button variant="primary" disabled={busy} onClick={() => void handleAssign(username)}>
+              Prendre ce lot
+            </Button>
+          ) : batch.assigned_to === username ? (
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void handleAssign(null)}
+              title="Rendre le lot visible par les autres relecteurs"
+            >
+              Libérer
+            </Button>
+          ) : null}
           <Button
             variant={askiaReadOnly ? "secondary" : "success"}
             icon={<Send className="h-4 w-4" />}

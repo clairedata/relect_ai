@@ -26,3 +26,6 @@ frontend/next-env.d.ts
 
 # TypeScript build info
 *.tsbuildinfo
+
+# Comptes de test générés localement (mots de passe en clair)
+*.local.txt

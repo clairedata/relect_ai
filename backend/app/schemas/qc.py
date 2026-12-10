@@ -70,6 +70,7 @@ class BatchOut(BaseModel):
     survey_id: int
     survey_name: str
     created_by: str
+    assigned_to: str | None = None
     created_at: datetime
     status: str
     stats: BatchStatsOut = Field(default_factory=BatchStatsOut)

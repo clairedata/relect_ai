@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -30,6 +31,44 @@ class StagingBase(DeclarativeBase):
     """Base declarative class for Askia_QC_Staging tables."""
 
 
+class QCUser(StagingBase):
+    __tablename__ = "qc_users"
+
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(Unicode(128), nullable=False, unique=True)
+    display_name: Mapped[str] = mapped_column(Unicode(255), nullable=False, default="")
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="reviewer")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class QCAuthSession(StagingBase):
+    """Server-side login sessions: only a SHA-256 of the cookie token is stored."""
+
+    __tablename__ = "qc_auth_sessions"
+
+    session_id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("qc_users.user_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class QCAppSetting(StagingBase):
+    """Shared key/value settings editable from the UI (e.g. permanent AI instructions)."""
+
+    __tablename__ = "qc_app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(UnicodeText, nullable=False, default="")
+    updated_by: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
+
+
 class QCBatch(StagingBase):
     __tablename__ = "qc_batches"
 
@@ -39,6 +78,8 @@ class QCBatch(StagingBase):
     created_by: Mapped[str] = mapped_column(Unicode(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="EXTRACTING")
+    # Reviewer who has taken the batch; NULL = free (visible to every reviewer)
+    assigned_to: Mapped[str | None] = mapped_column(Unicode(128), nullable=True, index=True)
 
     items: Mapped[list["QCItem"]] = relationship(
         "QCItem", back_populates="batch", cascade="all, delete-orphan"

@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     staging_auto_create: bool = False
     sandbox_askia_dsn: str = "sqlite:///./sandbox_askia.db"
 
+    # Authentication
+    auth_session_hours: int = Field(default=12, ge=1, le=24 * 30)
+    auth_cookie_secure: bool = False  # set true behind HTTPS
+    # First administrator, created at startup only while no account exists
+    qc_admin_username: str = ""
+    qc_admin_password: str = ""
+
     # LLM configuration
     llm_provider: Literal["mock", "openai", "gemini", "openai_compatible"] = "mock"
     llm_api_key: str = ""

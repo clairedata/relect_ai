@@ -4,17 +4,24 @@ from collections.abc import Generator
 from pathlib import Path
 
 import pytest
+from fastapi import Header
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.ai.providers import MockLLMProvider
-from app.api.deps import get_askia_gateway, get_llm_provider, get_staging_session
+from app.api.deps import (
+    get_askia_gateway,
+    get_current_account,
+    get_llm_provider,
+    get_staging_session,
+)
 from app.core.config import Settings
 from app.db.askia_gateway import SandboxAskiaGateway
 from app.db.models import StagingBase
 from app.db.session import create_configured_engine
 from app.main import create_app
+from app.services.auth import CurrentUser
 
 
 @pytest.fixture()
@@ -66,6 +73,55 @@ def client(
     fake_engines = _FakeEngines()
     monkeypatch.setattr("app.main.get_db_engines", lambda: fake_engines)
     monkeypatch.setattr("app.api.routes_batches.get_db_engines", lambda: fake_engines)
+
+    app = create_app()
+
+    def _override_session():
+        s = SessionLocal()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_staging_session] = _override_session
+    app.dependency_overrides[get_askia_gateway] = lambda: gateway
+    app.dependency_overrides[get_llm_provider] = lambda: MockLLMProvider()
+
+    # Workflow tests act as an identity given by headers (admin by default); the real cookie
+    # login is covered by the `auth_client` fixture and tests/test_auth.py.
+    def _header_account(
+        x_qc_user: str = Header(default="claire.m", alias="X-QC-User"),
+        x_qc_role: str = Header(default="admin", alias="X-QC-Role"),
+    ) -> CurrentUser:
+        return CurrentUser(username=x_qc_user, role=x_qc_role)
+
+    app.dependency_overrides[get_current_account] = _header_account
+
+    with TestClient(app) as tc:
+        yield tc
+
+
+@pytest.fixture()
+def auth_client(
+    test_engines: tuple[Engine, Engine, sessionmaker[Session]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[TestClient, None, None]:
+    """Client with the real cookie-based authentication (no identity override)."""
+    from app.services.auth import reset_login_failures
+
+    staging_engine, askia_engine, SessionLocal = test_engines
+    gateway = SandboxAskiaGateway(askia_engine)
+
+    class _FakeEngines:
+        def __init__(self) -> None:
+            self.staging_engine = staging_engine
+            self.StagingSessionLocal = SessionLocal
+            self.sandbox_askia_engine = askia_engine
+
+    fake_engines = _FakeEngines()
+    monkeypatch.setattr("app.main.get_db_engines", lambda: fake_engines)
+    monkeypatch.setattr("app.api.routes_batches.get_db_engines", lambda: fake_engines)
+    reset_login_failures()
 
     app = create_app()
 

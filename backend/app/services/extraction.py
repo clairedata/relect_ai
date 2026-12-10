@@ -68,6 +68,7 @@ def batch_to_out(session: Session, batch: QCBatch) -> BatchOut:
         survey_id=batch.survey_id,
         survey_name=batch.survey_name,
         created_by=batch.created_by,
+        assigned_to=batch.assigned_to,
         created_at=batch.created_at,
         status=batch.status,
         stats=compute_batch_stats(session, batch.batch_id),
@@ -135,6 +136,7 @@ def create_extraction_batch(
         survey_id=survey.survey_id,
         survey_name=survey.name,
         created_by=username,
+        assigned_to=username,
         status="EXTRACTING",
     )
     session.add(batch)

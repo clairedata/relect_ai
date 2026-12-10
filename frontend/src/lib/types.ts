@@ -7,6 +7,29 @@ export interface HealthInfo {
   llm_model: string;
 }
 
+export interface Account {
+  username: string;
+  display_name: string;
+  role: "admin" | "reviewer";
+}
+
+export interface AppUser {
+  user_id: number;
+  username: string;
+  display_name: string;
+  role: "admin" | "reviewer";
+  is_active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface AiInstructions {
+  text: string;
+  updated_by: string | null;
+  updated_at: string | null;
+  max_length: number;
+}
+
 export interface Survey {
   survey_id: number;
   name: string;
@@ -51,6 +74,7 @@ export interface Batch {
   survey_id: number;
   survey_name: string;
   created_by: string;
+  assigned_to: string | null;
   created_at: string;
   status: "EXTRACTING" | "ANALYZING_AI" | "READY_FOR_REVIEW" | "COMPLETED";
   stats: BatchStats;

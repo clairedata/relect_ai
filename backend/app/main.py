@@ -2,10 +2,12 @@
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai.pipeline import recover_interrupted_batches
+from app.api.deps import enforce_path_batch_access, get_current_account
+from app.api.routes_auth import router as auth_router
 from app.api.routes_batches import router as batches_router
 from app.api.routes_history import router as history_router
 from app.api.routes_review import router as review_router
@@ -13,6 +15,7 @@ from app.api.routes_surveys import router as surveys_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import get_db_engines
+from app.services.auth import bootstrap_first_admin
 
 
 @asynccontextmanager
@@ -21,6 +24,8 @@ async def lifespan(_app: FastAPI):
     configure_logging(settings.log_level)
     logger = get_logger("app.main")
     engines = get_db_engines()
+    with engines.StagingSessionLocal() as session:
+        bootstrap_first_admin(session, settings)
     recovered = recover_interrupted_batches(engines.StagingSessionLocal)
     if recovered:
         logger.warning("interrupted_batches_released_at_startup", batch_ids=recovered)
@@ -70,10 +75,15 @@ def create_app() -> FastAPI:
             "llm_model": active_model,
         }
 
-    app.include_router(surveys_router)
-    app.include_router(batches_router)
-    app.include_router(review_router)
-    app.include_router(history_router)
+    # Every business route requires a logged-in account; /api/health and /api/auth/login stay public
+    protected = [Depends(get_current_account)]
+    app.include_router(auth_router)
+    app.include_router(surveys_router, dependencies=protected)
+    # A batch reserved for another reviewer is invisible (404) on every route that names it
+    batch_guarded = [*protected, Depends(enforce_path_batch_access)]
+    app.include_router(batches_router, dependencies=batch_guarded)
+    app.include_router(review_router, dependencies=batch_guarded)
+    app.include_router(history_router, dependencies=protected)
 
     return app
 

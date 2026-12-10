@@ -42,6 +42,7 @@ from app.schemas.qc import (
     RefreshConflictsOut,
 )
 from app.services.conflicts import refresh_conflict_items
+from app.services.instructions import get_global_instructions_text
 from app.services.push import push_approved_to_askia
 from app.services.review import (
     DecisionNotAllowedError,
@@ -370,6 +371,13 @@ def run_global_ai_command(
         dedup_groups[key].append(it)
 
     settings = get_settings()
+    # Permanent rules from the sidebar also frame the operator's one-off instruction
+    global_rules = get_global_instructions_text(session)
+    instruction = (
+        f"{payload.instruction}\n\nRègles permanentes à respecter :\n{global_rules}"
+        if global_rules
+        else payload.instruction
+    )
 
     async def _run_all_chunks():
         # Own event loop (asyncio.run below): this sync route runs in a worker thread, so the
@@ -380,7 +388,7 @@ def run_global_ai_command(
         tasks = [
             _run_with_retry(
                 coro_factory=lambda ch=rep_prompt_items[i : i + chunk_size]: provider.apply_global_instruction(
-                    payload.instruction, ch
+                    instruction, ch
                 ),
                 semaphore=semaphore,
                 log_label="global_ai_command",

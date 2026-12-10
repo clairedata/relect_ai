@@ -25,6 +25,7 @@ from app.core.logging import get_logger
 from app.core.security import enforce_truncation_guard
 from app.db.models import QCBatch, QCInterviewReview, QCItem, utc_now
 from app.db.qex_parser import is_seed_question_name
+from app.services.instructions import combine_instructions, get_global_instructions_text
 
 logger = get_logger(__name__)
 
@@ -167,6 +168,8 @@ async def _run_batch_ai_pipeline_impl(
         if batch is None:
             raise ValueError(f"Batch {batch_id} not found")
 
+        # Permanent instructions (sidebar) always apply, before the study-specific prompt
+        custom_prompt = combine_instructions(get_global_instructions_text(session), custom_prompt)
         batch.status = "ANALYZING_AI"
         items = (
             session.query(QCItem)

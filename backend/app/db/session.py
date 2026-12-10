@@ -3,7 +3,7 @@
 from collections.abc import Generator
 from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -61,6 +61,21 @@ def create_configured_engine(dsn: str, readonly: bool = False) -> Engine:
     return engine
 
 
+# Columns added after the first release: (table, column, DDL type). create_all() never alters tables.
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (("qc_batches", "assigned_to", "NVARCHAR(128)"),)
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    existing_tables = set(inspect(engine).get_table_names())
+    for table, column, ddl_type in _ADDED_COLUMNS:
+        if table not in existing_tables:
+            continue
+        columns = {c["name"] for c in inspect(engine).get_columns(table)}
+        if column not in columns:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD {column} {ddl_type} NULL"))
+
+
 class DatabaseEngines:
     """Container holding isolated SQLAlchemy engines and session factories."""
 
@@ -97,6 +112,7 @@ class DatabaseEngines:
         # Never run automatic CREATE TABLE DDL on remote SQL Server unless explicitly enabled
         if self.staging_engine.dialect.name == "sqlite" or self.settings.staging_auto_create:
             StagingBase.metadata.create_all(bind=self.staging_engine)
+            _add_missing_columns(self.staging_engine)
 
 
 @lru_cache

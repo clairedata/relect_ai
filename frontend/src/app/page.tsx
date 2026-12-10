@@ -5,16 +5,52 @@ import { X } from "lucide-react";
 import { AllBatchesView } from "@/components/AllBatchesView";
 import { BatchLauncher } from "@/components/BatchLauncher";
 import { HistoryRollbackView } from "@/components/HistoryRollbackView";
+import { AiInstructionsModal } from "@/components/AiInstructionsModal";
+import { LoginScreen } from "@/components/LoginScreen";
 import { ReviewWorkspace } from "@/components/ReviewWorkspace";
 import { type AppView, Sidebar } from "@/components/Sidebar";
-import { qcApi } from "@/lib/api";
-import type { Batch, HealthInfo } from "@/lib/types";
-
-const DEFAULT_USER = "operateur";
+import { PasswordModal, UsersView } from "@/components/UsersView";
+import { Banner } from "@/components/ui";
+import { UNAUTHORIZED_EVENT, qcApi } from "@/lib/api";
+import type { Account, Batch, HealthInfo } from "@/lib/types";
 
 export default function HomePage() {
+  // undefined = checking the session, null = logged out
+  const [account, setAccount] = useState<Account | null | undefined>(undefined);
+
+  useEffect(() => {
+    qcApi
+      .me()
+      .then(setAccount)
+      .catch(() => setAccount(null));
+    const onUnauthorized = () => setAccount(null);
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
+
+  if (account === undefined) {
+    return <div className="flex min-h-screen items-center justify-center text-sm text-ink-500">Chargement…</div>;
+  }
+  if (account === null) return <LoginScreen onLoggedIn={setAccount} />;
+  // key: a different account starts from a clean workspace
+  return (
+    <Workspace
+      key={account.username}
+      account={account}
+      onLogout={() => {
+        void qcApi.logout().finally(() => setAccount(null));
+      }}
+    />
+  );
+}
+
+function Workspace({ account, onLogout }: { account: Account; onLogout: () => void }) {
+  const username = account.username;
+  const isAdmin = account.role === "admin";
   const [view, setView] = useState<AppView>("review");
-  const [username, setUsername] = useState(DEFAULT_USER);
+  const [showInstructions, setShowInstructions] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [healthError, setHealthError] = useState(false);
   const [batches, setBatches] = useState<Batch[]>([]);
@@ -23,23 +59,15 @@ export default function HomePage() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const hasAutoSelectedBatchRef = useRef(false);
 
-  useEffect(() => {
-    const saved = window.localStorage.getItem("askia_qc_user");
-    if (saved) setUsername(saved);
-  }, []);
-
-  const handleUsernameChange = (next: string) => {
-    setUsername(next);
-    window.localStorage.setItem("askia_qc_user", next);
-  };
-
   const refreshBatches = useCallback(async () => {
     try {
       const list = await qcApi.listBatches(username);
       setBatches((prev) => (JSON.stringify(prev) === JSON.stringify(list) ? prev : list));
-      if (list.length > 0 && !hasAutoSelectedBatchRef.current) {
+      if (!hasAutoSelectedBatchRef.current) {
         hasAutoSelectedBatchRef.current = true;
-        setActiveBatchId((prev) => prev ?? list[0].batch_id);
+        // Open the reviewer's own batch first, never one that is merely free
+        const mine = list.find((b) => b.assigned_to === username);
+        if (mine) setActiveBatchId((prev) => prev ?? mine.batch_id);
       }
     } catch {
       // The sidebar shows the API status; nothing else to do here.
@@ -48,12 +76,17 @@ export default function HomePage() {
 
   const refreshOneBatch = useCallback(
     async (batchId: number) => {
-      const updated = await qcApi.getBatch(username, batchId);
-      setBatches((prev) =>
-        prev.some((b) => b.batch_id === batchId)
-          ? prev.map((b) => (b.batch_id === batchId ? updated : b))
-          : [updated, ...prev]
-      );
+      try {
+        const updated = await qcApi.getBatch(username, batchId);
+        setBatches((prev) =>
+          prev.some((b) => b.batch_id === batchId)
+            ? prev.map((b) => (b.batch_id === batchId ? updated : b))
+            : [updated, ...prev]
+        );
+      } catch {
+        // Taken by someone else in the meantime: it is no longer ours to show
+        setBatches((prev) => prev.filter((b) => b.batch_id !== batchId));
+      }
     },
     [username]
   );
@@ -77,10 +110,13 @@ export default function HomePage() {
     (b) => b.status === "EXTRACTING" || b.status === "ANALYZING_AI"
   );
   useEffect(() => {
-    if (!hasInFlightBatch) return;
-    const timer = window.setInterval(() => void refreshBatches(), 2500);
+    // Fast while an analysis runs; otherwise slow, so batches taken by others disappear
+    const timer = window.setInterval(() => void refreshBatches(), hasInFlightBatch ? 2500 : 30000);
     return () => window.clearInterval(timer);
   }, [hasInFlightBatch, refreshBatches]);
+
+  const handleBatchUpdated = (updated: Batch) =>
+    setBatches((prev) => prev.map((b) => (b.batch_id === updated.batch_id ? updated : b)));
 
   const activeBatch =
     activeBatchId !== null ? batches.find((b) => b.batch_id === activeBatchId) ?? null : null;
@@ -104,12 +140,21 @@ export default function HomePage() {
         batchCount={batches.length}
         health={health}
         healthError={healthError}
-        username={username}
-        onChangeUsername={handleUsernameChange}
+        account={account}
+        onShowInstructions={() => setShowInstructions(true)}
+        onChangePassword={() => setShowPassword(true)}
+        onLogout={onLogout}
         onShowShortcuts={() => setShowShortcuts(true)}
       />
 
       <main className="min-w-0 flex-1 px-4 py-6 lg:px-8">
+        {notice && (
+          <div className="mb-4">
+            <Banner tone="success" onClose={() => setNotice(null)}>
+              {notice}
+            </Banner>
+          </div>
+        )}
         {/* Review stays mounted to keep filters, selection and scroll when switching views */}
         <div className={view === "review" ? "" : "hidden"}>
           <ReviewWorkspace
@@ -126,6 +171,7 @@ export default function HomePage() {
               setView("history");
             }}
             onGoToExtract={() => setView("extract")}
+            onBatchUpdated={handleBatchUpdated}
           />
         </div>
 
@@ -146,13 +192,38 @@ export default function HomePage() {
             onOpenReview={openReview}
             onRefreshBatches={refreshBatches}
             onNewExtraction={() => setView("extract")}
+            account={account}
+            onBatchUpdated={handleBatchUpdated}
           />
         )}
 
         {view === "history" && (
           <HistoryRollbackView username={username} initialSurveyId={historySurveyId} />
         )}
+
+        {view === "users" && isAdmin && <UsersView currentUsername={username} />}
       </main>
+
+      {showInstructions && (
+        <AiInstructionsModal canEdit={isAdmin} onClose={() => setShowInstructions(false)} />
+      )}
+
+      {showPassword && (
+        <PasswordModal
+          askCurrent
+          title="Changer de mot de passe"
+          onClose={() => setShowPassword(false)}
+          onSubmit={async (newPassword, currentPassword) => {
+            try {
+              await qcApi.changePassword(currentPassword, newPassword);
+              setShowPassword(false);
+              setNotice("Mot de passe modifié.");
+            } catch (err) {
+              window.alert(err instanceof Error ? err.message : "Modification impossible");
+            }
+          }}
+        />
+      )}
 
       {showShortcuts && (
         <div

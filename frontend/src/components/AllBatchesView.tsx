@@ -1,9 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, FolderKanban, Plus, RefreshCw, Search } from "lucide-react";
-import type { Batch } from "@/lib/types";
+import { qcApi } from "@/lib/api";
+import type { Account, Batch } from "@/lib/types";
 import {
+  Badge,
+  Banner,
   BatchStatusBadge,
   Button,
   Card,
@@ -20,6 +23,8 @@ interface AllBatchesViewProps {
   onOpenReview: (batchId: number) => void;
   onRefreshBatches: () => Promise<void>;
   onNewExtraction: () => void;
+  account: Account;
+  onBatchUpdated: (batch: Batch) => void;
 }
 
 export function AllBatchesView({
@@ -28,9 +33,28 @@ export function AllBatchesView({
   onOpenReview,
   onRefreshBatches,
   onNewExtraction,
+  account,
+  onBatchUpdated,
 }: AllBatchesViewProps) {
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [userNames, setUserNames] = useState<string[]>([]);
+  const isAdmin = account.role === "admin";
+
+  useEffect(() => {
+    if (isAdmin) qcApi.listUserNames().then(setUserNames).catch(() => setUserNames([]));
+  }, [isAdmin]);
+
+  const assign = async (batchId: number, assignee: string | null) => {
+    setError(null);
+    try {
+      onBatchUpdated(await qcApi.assignBatch(batchId, assignee));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Action impossible");
+      void onRefreshBatches();
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -40,7 +64,8 @@ export function AllBatchesView({
         b.survey_name.toLowerCase().includes(q) ||
         String(b.batch_id).includes(q) ||
         String(b.survey_id).includes(q) ||
-        b.created_by.toLowerCase().includes(q)
+        b.created_by.toLowerCase().includes(q) ||
+        (b.assigned_to ?? "libre").toLowerCase().includes(q)
     );
   }, [batches, query]);
 
@@ -57,7 +82,11 @@ export function AllBatchesView({
     <div>
       <PageHeader
         title="Lots"
-        description="Tous les lots extraits, leur avancement et leurs corrections."
+        description={
+          isAdmin
+            ? "Tous les lots, quel que soit le relecteur."
+            : "Vos lots et les lots libres. Un lot pris par un autre relecteur n'apparaît pas ici."
+        }
         actions={
           <>
             <Button
@@ -79,6 +108,14 @@ export function AllBatchesView({
           </>
         }
       />
+
+      {error && (
+        <div className="mb-4">
+          <Banner tone="error" onClose={() => setError(null)}>
+            {error}
+          </Banner>
+        </div>
+      )}
 
       <Card>
         <div className="border-b border-line p-3">
@@ -108,11 +145,12 @@ export function AllBatchesView({
           <EmptyState title="Aucun lot ne correspond à cette recherche" />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="w-full min-w-[900px] text-left text-sm">
               <thead>
                 <tr className="border-b border-line bg-surface-50 text-xs font-medium text-ink-500">
                   <th className="px-4 py-2.5 font-medium">Lot</th>
                   <th className="px-4 py-2.5 font-medium">Statut</th>
+                  <th className="px-4 py-2.5 font-medium">Relecteur</th>
                   <th className="px-4 py-2.5 text-right font-medium">Réponses</th>
                   <th className="px-4 py-2.5 text-right font-medium">À corriger</th>
                   <th className="px-4 py-2.5 text-right font-medium">Validées</th>
@@ -139,6 +177,43 @@ export function AllBatchesView({
                       </td>
                       <td className="px-4 py-3">
                         <BatchStatusBadge status={b.status} />
+                      </td>
+                      <td className="px-4 py-3">
+                        {isAdmin ? (
+                          <select
+                            aria-label={`Relecteur du lot ${b.batch_id}`}
+                            value={b.assigned_to ?? ""}
+                            onChange={(e) => void assign(b.batch_id, e.target.value || null)}
+                            className={`${inputClass} h-8 w-auto max-w-40 text-xs`}
+                          >
+                            <option value="">Libre</option>
+                            {Array.from(new Set([...userNames, ...(b.assigned_to ? [b.assigned_to] : [])])).map(
+                              (u) => (
+                                <option key={u} value={u}>
+                                  {u === account.username ? `${u} (vous)` : u}
+                                </option>
+                              )
+                            )}
+                          </select>
+                        ) : b.assigned_to === account.username ? (
+                          <div className="flex items-center gap-1.5">
+                            <Badge tone="brand">Vous</Badge>
+                            <Button size="sm" variant="ghost" onClick={() => void assign(b.batch_id, null)}>
+                              Libérer
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <Badge>Libre</Badge>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => void assign(b.batch_id, account.username)}
+                            >
+                              Prendre
+                            </Button>
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums">{b.stats.total}</td>
                       <td className="px-4 py-3 text-right tabular-nums">

@@ -1,4 +1,7 @@
 import type {
+  Account,
+  AiInstructions,
+  AppUser,
   AICommandResult,
   Batch,
   BatchMatrix,
@@ -14,13 +17,19 @@ import type {
   VersionHistoryEntry,
 } from "./types";
 
+/** Fired when the session cookie is missing or expired: the app shows the login screen. */
+export const UNAUTHORIZED_EVENT = "qc:unauthorized";
+
+/**
+ * The identity comes from the HttpOnly session cookie set at login; the `_user` argument is
+ * kept only so existing call sites stay unchanged.
+ */
 async function apiFetch<T>(
   path: string,
-  username: string,
+  _user: string,
   options: RequestInit = {}
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  headers.set("X-QC-User", username || "operateur_lan");
   if (options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -30,6 +39,10 @@ async function apiFetch<T>(
     headers,
     cache: "no-store",
   });
+
+  if (res.status === 401 && !path.startsWith("/api/auth/login")) {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  }
 
   if (!res.ok) {
     let detail = `Erreur HTTP ${res.status}`;
@@ -52,10 +65,57 @@ async function apiFetch<T>(
     throw new Error(detail);
   }
 
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
 export const qcApi = {
+  login: (username: string, password: string) =>
+    apiFetch<Account>("/api/auth/login", username, {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () => apiFetch<void>("/api/auth/logout", "", { method: "POST" }),
+
+  me: () => apiFetch<Account>("/api/auth/me", ""),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<void>("/api/auth/change-password", "", {
+      method: "POST",
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+
+  listUsers: () => apiFetch<AppUser[]>("/api/users", ""),
+
+  listUserNames: () => apiFetch<string[]>("/api/users/names", ""),
+
+  createUser: (payload: { username: string; password: string; role: string; display_name: string }) =>
+    apiFetch<AppUser>("/api/users", "", { method: "POST", body: JSON.stringify(payload) }),
+
+  updateUser: (
+    userId: number,
+    payload: { display_name?: string; role?: string; is_active?: boolean; new_password?: string }
+  ) =>
+    apiFetch<AppUser>(`/api/users/${userId}`, "", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  getAiInstructions: () => apiFetch<AiInstructions>("/api/settings/ai-instructions", ""),
+
+  saveAiInstructions: (text: string) =>
+    apiFetch<AiInstructions>("/api/settings/ai-instructions", "", {
+      method: "PUT",
+      body: JSON.stringify({ text }),
+    }),
+
+  assignBatch: (batchId: number, assignedTo: string | null) =>
+    apiFetch<Batch>(`/api/batches/${batchId}/assign`, "", {
+      method: "POST",
+      body: JSON.stringify({ assigned_to: assignedTo }),
+    }),
+
   getHealth: (user: string) => apiFetch<HealthInfo>("/api/health", user),
 
   listSurveys: (user: string) => apiFetch<Survey[]>("/api/surveys", user),
