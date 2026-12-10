@@ -39,6 +39,8 @@ def get_askia_gateway() -> AskiaGateway:
             cca_engine=engines.cca_engine,
             surveys_engine=engines.surveys_engine,
             read_only=settings.askia_read_only,
+            writable_survey_ids=settings.writable_survey_ids,
+            surveys_write_engine=engines.surveys_write_engine,
         )
     assert engines.sandbox_askia_engine is not None
     return SandboxAskiaGateway(sandbox_engine=engines.sandbox_askia_engine)

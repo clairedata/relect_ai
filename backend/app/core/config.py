@@ -26,6 +26,15 @@ class Settings(BaseSettings):
     askia_surveys_dsn: str = ""
     # Safety lock: block all writes to SQL Server Askia ([Surveys]) while True
     askia_read_only: bool = True
+    # Test studies that may still be written while ASKIA_READ_ONLY=true (comma-separated survey ids)
+    askia_writable_survey_ids: str = ""
+
+    @property
+    def writable_survey_ids(self) -> frozenset[int]:
+        return frozenset(
+            int(part) for part in self.askia_writable_survey_ids.replace(";", ",").split(",")
+            if part.strip().isdigit()
+        )
 
     # Staging DB connection (Askia_QC_Staging SQL Server or PostgreSQL; local SQLite only in sandbox/tests)
     staging_dsn: str = "sqlite:///./sandbox_staging.db"

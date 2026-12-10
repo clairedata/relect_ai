@@ -61,6 +61,11 @@ def create_app() -> FastAPI:
             "status": "ok",
             "app_mode": current.app_mode,
             "askia_read_only": current.askia_read_only,
+            "askia_writable_survey_ids": (
+                sorted(current.writable_survey_ids)
+                if current.app_mode == "sqlserver" and current.askia_read_only
+                else []
+            ),
             "llm_provider": current.llm_provider,
             "llm_model": active_model,
         }

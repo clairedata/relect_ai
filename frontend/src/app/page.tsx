@@ -85,6 +85,12 @@ export default function HomePage() {
   const activeBatch =
     activeBatchId !== null ? batches.find((b) => b.batch_id === activeBatchId) ?? null : null;
 
+  // Test studies allow-listed on the server are written to Askia as soon as an answer is validated
+  const activeBatchWritable =
+    activeBatch !== null &&
+    health?.askia_read_only !== false &&
+    (health?.askia_writable_survey_ids ?? []).includes(activeBatch.survey_id);
+
   const openReview = (batchId: number) => {
     setActiveBatchId(batchId);
     setView("review");
@@ -103,7 +109,7 @@ export default function HomePage() {
         onShowShortcuts={() => setShowShortcuts(true)}
       />
 
-      <main className="min-w-0 flex-1 px-6 py-6 lg:px-8">
+      <main className="min-w-0 flex-1 px-4 py-6 lg:px-8">
         {/* Review stays mounted to keep filters, selection and scroll when switching views */}
         <div className={view === "review" ? "" : "hidden"}>
           <ReviewWorkspace
@@ -111,7 +117,8 @@ export default function HomePage() {
             batch={activeBatch}
             batches={batches}
             onSelectBatch={setActiveBatchId}
-            askiaReadOnly={health?.askia_read_only ?? true}
+            askiaReadOnly={health ? health.askia_read_only !== false && !activeBatchWritable : true}
+            autoPush={activeBatchWritable}
             isActive={view === "review"}
             onRefreshBatch={refreshOneBatch}
             onGoToHistory={(surveyId) => {

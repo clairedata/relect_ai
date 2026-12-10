@@ -39,6 +39,8 @@ interface ReviewWorkspaceProps {
   batches: Batch[];
   onSelectBatch: (batchId: number) => void;
   askiaReadOnly?: boolean;
+  /** Write each validation to Askia right away (allow-listed test study). */
+  autoPush?: boolean;
   isActive?: boolean;
   onRefreshBatch: (batchId: number) => Promise<void>;
   onGoToHistory: (surveyId: number) => void;
@@ -89,6 +91,7 @@ export function ReviewWorkspace({
   batches,
   onSelectBatch,
   askiaReadOnly = true,
+  autoPush = false,
   isActive = true,
   onRefreshBatch,
   onGoToHistory,
@@ -169,6 +172,62 @@ export function ReviewWorkspace({
       setBanner({ tone: "success", message: "Analyse IA terminée : les propositions sont à jour." });
     }
   }, [batchStatus, loadMatrix]);
+
+  // Auto-push: debounced and serialized so two pushes never race on the same answers
+  const pushTimerRef = useRef<number | null>(null);
+  const pushInFlightRef = useRef(false);
+  const pushAgainRef = useRef(false);
+
+  const runAutoPush = useCallback(async () => {
+    if (batchId === null) return;
+    if (pushInFlightRef.current) {
+      pushAgainRef.current = true;
+      return;
+    }
+    pushInFlightRef.current = true;
+    try {
+      const res = await qcApi.pushBatch(username, batchId);
+      if (res.pushed_count > 0 || !res.success) {
+        await loadMatrix(true);
+        setBanner({
+          tone: res.success ? "success" : "error",
+          message: res.success
+            ? `${res.pushed_count} correction(s) écrite(s) dans Askia.`
+            : res.message,
+          reminder: res.askia_sync_reminder,
+          showHistoryLink: res.success,
+        });
+      }
+      await onRefreshBatch(batchId);
+    } catch (err) {
+      setBanner({
+        tone: "error",
+        message: err instanceof Error ? err.message : "Erreur lors de l'écriture dans Askia",
+      });
+    } finally {
+      pushInFlightRef.current = false;
+      if (pushAgainRef.current) {
+        pushAgainRef.current = false;
+        void runAutoPush();
+      }
+    }
+  }, [batchId, loadMatrix, onRefreshBatch, username]);
+
+  const scheduleAutoPush = useCallback(() => {
+    if (!autoPush) return;
+    if (pushTimerRef.current !== null) window.clearTimeout(pushTimerRef.current);
+    pushTimerRef.current = window.setTimeout(() => {
+      pushTimerRef.current = null;
+      void runAutoPush();
+    }, 700);
+  }, [autoPush, runAutoPush]);
+
+  useEffect(
+    () => () => {
+      if (pushTimerRef.current !== null) window.clearTimeout(pushTimerRef.current);
+    },
+    []
+  );
 
   const applyItemsUpdate = useCallback((updated: QCItem[]) => {
     const byId = new Map(updated.map((u) => [u.item_id, u]));
@@ -274,13 +333,14 @@ export function ReviewWorkspace({
       setEditingItemId(null);
       try {
         applyItemsUpdate([await qcApi.decideItem(username, item.item_id, decision, chosen)]);
-        if (batch) void onRefreshBatch(batch.batch_id);
+        if (decision === "APPROVED" && autoPush) scheduleAutoPush();
+        else if (batch) void onRefreshBatch(batch.batch_id);
       } catch (err) {
         applyItemsUpdate([item]);
         showError(err, "Erreur lors de l'enregistrement de la décision");
       }
     },
-    [applyItemsUpdate, batch, onRefreshBatch, username]
+    [applyItemsUpdate, autoPush, batch, onRefreshBatch, scheduleAutoPush, username]
   );
 
   const handleBulkDecide = useCallback(
@@ -293,13 +353,14 @@ export function ReviewWorkspace({
         setSelectedIds(new Set());
         await onRefreshBatch(batch.batch_id);
         setBanner({ tone: "success", message: successMsg });
+        if (mode === "use_ai_proposal" && autoPush) scheduleAutoPush();
       } catch (err) {
         showError(err, "Erreur lors de l'action groupée");
       } finally {
         setBusy(false);
       }
     },
-    [applyItemsUpdate, batch, onRefreshBatch, username]
+    [applyItemsUpdate, autoPush, batch, onRefreshBatch, scheduleAutoPush, username]
   );
 
   const handleGlobalAICommand = useCallback(
@@ -504,6 +565,9 @@ export function ReviewWorkspace({
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight text-ink-900">{batch.survey_name}</h1>
             <BatchStatusBadge status={batch.status} />
+            {autoPush && (
+              <Badge tone="warning">Étude de test · chaque validation est écrite dans Askia</Badge>
+            )}
           </div>
           <p className="mt-1 text-sm text-ink-500">
             Lot #{batch.batch_id} · Étude #{batch.survey_id} · extrait par {batch.created_by} le{" "}
@@ -516,7 +580,7 @@ export function ReviewWorkspace({
             variant={askiaReadOnly ? "secondary" : "success"}
             icon={<Send className="h-4 w-4" />}
             disabled={busy || approvedCount === 0}
-            onClick={() => void handlePush()}
+            onClick={() => (autoPush ? void runAutoPush() : void handlePush())}
             title={
               askiaReadOnly
                 ? "Mode lecture seule : les corrections sont enregistrées localement, Askia n'est pas modifié"
@@ -781,7 +845,7 @@ export function ReviewWorkspace({
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full table-fixed border-collapse text-left text-sm">
+            <table className="w-full min-w-[760px] table-fixed border-collapse text-left text-sm">
               <colgroup>
                 <col className="w-10" />
                 <col className="w-[14%]" />

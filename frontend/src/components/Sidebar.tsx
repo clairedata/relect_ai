@@ -47,18 +47,18 @@ export function Sidebar({
   };
 
   return (
-    <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col bg-sidebar text-slate-300">
-      <div className="flex items-center gap-2.5 px-5 py-5">
+    <aside className="sticky top-0 flex h-screen w-16 shrink-0 flex-col bg-sidebar text-slate-300 lg:w-60">
+      <div className="flex items-center gap-2.5 px-4 py-5 lg:px-5">
         <div className="flex h-8 w-8 items-center justify-center rounded-md bg-brand-600 text-white">
           <ListChecks className="h-4.5 w-4.5" />
         </div>
-        <div className="leading-tight">
+        <div className="hidden leading-tight lg:block">
           <div className="text-sm font-semibold text-white">Market Check</div>
           <div className="text-[11px] text-slate-400">Relecture des ouvertes</div>
         </div>
       </div>
 
-      <nav className="flex-1 space-y-0.5 px-3" aria-label="Navigation principale">
+      <nav className="flex-1 space-y-0.5 px-2 lg:px-3" aria-label="Navigation principale">
         <NavItem
           active={view === "review"}
           onClick={() => onChangeView("review")}
@@ -86,7 +86,7 @@ export function Sidebar({
         />
       </nav>
 
-      <div className="space-y-3 border-t border-white/10 px-4 py-4 text-xs">
+      <div className="hidden space-y-3 border-t border-white/10 px-4 py-4 text-xs lg:block">
         {healthError ? (
           <StatusLine tone="danger" icon={<ShieldAlert className="h-3.5 w-3.5" />}>
             Serveur API injoignable
@@ -111,6 +111,16 @@ export function Sidebar({
               {health.app_mode === "sqlserver" ? "SQL Server" : "Bac à sable"} ·{" "}
               {health.askia_read_only !== false ? "lecture seule" : "écriture active"}
             </StatusLine>
+            {health.askia_read_only !== false && (health.askia_writable_survey_ids ?? []).length > 0 && (
+              <StatusLine
+                tone="warn"
+                icon={<ShieldAlert className="h-3.5 w-3.5" />}
+                title="Études de test pour lesquelles les validations sont écrites directement dans Askia"
+              >
+                Écriture autorisée : étude{" "}
+                {(health.askia_writable_survey_ids ?? []).map((id) => `#${id}`).join(", ")}
+              </StatusLine>
+            )}
             <StatusLine
               tone={health.llm_provider === "mock" ? "warn" : "ok"}
               icon={<Sparkles className="h-3.5 w-3.5" />}
@@ -165,15 +175,16 @@ function NavItem({
     <button
       type="button"
       onClick={onClick}
+      title={label}
       aria-current={active ? "page" : undefined}
       className={`flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm transition ${
         active ? "bg-white/10 font-medium text-white" : "text-slate-400 hover:bg-white/5 hover:text-white"
       }`}
     >
       {icon}
-      <span className="flex-1 text-left">{label}</span>
+      <span className="hidden flex-1 text-left lg:block">{label}</span>
       {count !== undefined && count > 0 && (
-        <span className="rounded-full bg-white/10 px-1.5 text-[11px] tabular-nums text-slate-300">
+        <span className="hidden rounded-full bg-white/10 px-1.5 text-[11px] tabular-nums text-slate-300 lg:inline">
           {count}
         </span>
       )}

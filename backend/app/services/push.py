@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.core.security import compute_askia_text_hash, enforce_truncation_guard
-from app.db.askia_gateway import AskiaCellUpdate, AskiaGateway
+from app.db.askia_gateway import AskiaCellUpdate, AskiaGateway, is_gateway_read_only_for
 from app.db.models import QCItem, QCVersionHistory, utc_now
 from app.schemas.qc import PushResultOut
 from app.services.review import maybe_mark_batch_completed
@@ -79,13 +79,16 @@ def push_approved_to_askia(
                 expected_hash=item.raw_hash,
                 new_text=target_text,
                 max_length=item.max_length,
+                survey_id=item.survey_id,
             )
         )
 
     push_group_id = str(uuid.uuid4())
     now = utc_now()
 
-    is_read_only_sim = bool(getattr(gateway, "read_only", False))
+    is_read_only_sim = any(
+        is_gateway_read_only_for(gateway, sid) for sid in {it.survey_id for it in approved_items}
+    )
     outcome_truncated: list[int] = []
     outcome = None
 

@@ -109,6 +109,24 @@ class ExtractedVerbatim:
     raw_hash: bytes
 
 
+def table_belongs_to_survey(table_name: str, survey_id: int) -> bool:
+    """True if the Askia data table is one of this survey's tables (Survey_N, Survey_N_*, AskiaNNNNData)."""
+    main = f"Survey_{int(survey_id)}"
+    return (
+        table_name == main
+        or table_name.startswith(f"{main}_")
+        or table_name == f"Askia{int(survey_id):04d}Data"
+    )
+
+
+def is_gateway_read_only_for(gateway: object, survey_id: int | None) -> bool:
+    """Whether writes for this survey must be simulated locally instead of sent to Askia."""
+    check = getattr(gateway, "is_read_only_for", None)
+    if callable(check):
+        return bool(check(survey_id))
+    return bool(getattr(gateway, "read_only", False))
+
+
 @dataclass(slots=True)
 class AskiaCellUpdate:
     item_id: int
@@ -120,6 +138,7 @@ class AskiaCellUpdate:
     new_text: str
     max_length: int
     loop_column: str | None = None
+    survey_id: int | None = None
 
 
 @dataclass(slots=True)
@@ -157,11 +176,35 @@ class SqlServerAskiaGateway:
     """Production AskiaField gateway operating against [CCA] (RO) and [Surveys] (R/W or RO)."""
 
     def __init__(
-        self, cca_engine: Engine, surveys_engine: Engine, read_only: bool = True
+        self,
+        cca_engine: Engine,
+        surveys_engine: Engine,
+        read_only: bool = True,
+        writable_survey_ids: frozenset[int] = frozenset(),
+        surveys_write_engine: Engine | None = None,
     ) -> None:
         self.cca_engine = cca_engine
         self.surveys_engine = surveys_engine
         self.read_only = read_only
+        # Exceptions to read-only mode (test studies); ignored without a dedicated write engine
+        self.writable_survey_ids = writable_survey_ids if surveys_write_engine is not None else frozenset()
+        self.surveys_write_engine = surveys_write_engine
+
+    def is_read_only_for(self, survey_id: int | None) -> bool:
+        if not self.read_only:
+            return False
+        return survey_id is None or int(survey_id) not in self.writable_survey_ids
+
+    def _write_engine_for(self, updates: list[AskiaCellUpdate]) -> Engine | None:
+        """Engine allowed to write these updates, or None if any of them is out of scope."""
+        if not self.read_only:
+            return self.surveys_engine
+        for upd in updates:
+            if self.is_read_only_for(upd.survey_id) or not table_belongs_to_survey(
+                upd.target_table, int(upd.survey_id)  # type: ignore[arg-type]
+            ):
+                return None
+        return self.surveys_write_engine
 
     def list_surveys(self) -> list[AskiaSurveyInfo]:
         with self.cca_engine.connect() as conn:
@@ -529,7 +572,8 @@ class SqlServerAskiaGateway:
     def apply_updates_transactionally(
         self, updates: list[AskiaCellUpdate]
     ) -> AskiaPushOutcome:
-        if self.read_only:
+        write_engine = self._write_engine_for(updates)
+        if write_engine is None:
             logger.warning("askia_sql_write_blocked_read_only", attempted_updates=len(updates))
             return AskiaPushOutcome(
                 success=False,
@@ -550,7 +594,7 @@ class SqlServerAskiaGateway:
         applied_texts: dict[int, str] = {}
         truncated_ids: list[int] = []
 
-        with self.surveys_engine.connect() as conn:
+        with write_engine.connect() as conn:
             trans = conn.begin()
             try:
                 for upd in updates:

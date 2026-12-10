@@ -80,8 +80,15 @@ class DatabaseEngines:
             self.surveys_engine = create_configured_engine(
                 settings.askia_surveys_dsn, readonly=settings.askia_read_only
             )
+            # Write engine without the SELECT-only guard, created only for allow-listed test studies
+            self.surveys_write_engine = (
+                create_configured_engine(settings.askia_surveys_dsn)
+                if settings.askia_read_only and settings.writable_survey_ids
+                else None
+            )
             self.sandbox_askia_engine = None
         else:
+            self.surveys_write_engine = None
             self.cca_engine = None
             self.surveys_engine = None
             self.sandbox_askia_engine = create_configured_engine(settings.sandbox_askia_dsn)

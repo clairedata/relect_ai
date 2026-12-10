@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.core.security import compute_askia_text_hash, enforce_truncation_guard
-from app.db.askia_gateway import AskiaCellUpdate, AskiaGateway
+from app.db.askia_gateway import AskiaCellUpdate, AskiaGateway, is_gateway_read_only_for
 from app.db.models import QCItem, QCVersionHistory, utc_now
 from app.schemas.qc import RollbackResultOut
 from app.services.push import ASKIA_SYNC_REMINDER
@@ -55,7 +55,9 @@ def _execute_rollback_plans(
             message="Les cellules ciblées sont déjà à la version demandée.",
         )
 
-    is_read_only_sim = bool(getattr(gateway, "read_only", False))
+    is_read_only_sim = any(
+        is_gateway_read_only_for(gateway, sid) for sid in {p.item.survey_id for p in actionable}
+    )
     rollback_group_id = str(uuid.uuid4())
     now = utc_now()
 
@@ -113,6 +115,7 @@ def _execute_rollback_plans(
             expected_hash=compute_askia_text_hash(plan.latest_history.applied_text),
             new_text=plan.target_text,
             max_length=plan.item.max_length,
+            survey_id=plan.item.survey_id,
         )
         for plan in actionable
     ]

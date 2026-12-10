@@ -2,6 +2,7 @@ export interface HealthInfo {
   status: string;
   app_mode: "sandbox" | "sqlserver";
   askia_read_only?: boolean;
+  askia_writable_survey_ids?: number[];
   llm_provider: string;
   llm_model: string;
 }
