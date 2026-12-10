@@ -36,12 +36,21 @@ def _ensure_fits(text: str, max_length: int, item_id: int) -> str:
     return safe_text
 
 
-def _ensure_decidable(item: QCItem) -> None:
+def _ensure_decidable(item: QCItem, payload: ItemDecisionIn) -> None:
     if item.review_status == "PUSHED":
-        raise DecisionNotAllowedError(
-            f"L'item #{item.item_id} a déjà été écrit dans Askia : utilisez l'historique "
-            "(rollback) pour le modifier."
-        )
+        # A sent answer can be corrected again (new text, re-sent); "reject" would be ambiguous
+        # once Askia holds the correction, so going back goes through the versioned history.
+        if payload.decision != "APPROVED" or payload.final_text is None:
+            raise DecisionNotAllowedError(
+                f"L'item #{item.item_id} a déjà été envoyé : modifiez son texte pour le renvoyer, "
+                "ou utilisez « Restaurer l'original »."
+            )
+        current = item.human_final_text if item.human_final_text is not None else item.raw_text
+        if payload.final_text.strip() == current.strip():
+            raise DecisionNotAllowedError(
+                "Le texte est identique à celui déjà envoyé : aucune modification à renvoyer."
+            )
+        return
     if item.review_status == "CONFLICT":
         raise DecisionNotAllowedError(
             f"L'item #{item.item_id} est en conflit : rafraîchissez d'abord sa valeur depuis Askia."
@@ -159,7 +168,7 @@ def decide_item(
             f"Cet item est actuellement verrouillé par {item.locked_by} jusqu'à {item.locked_until.isoformat()}Z"
         )
 
-    _ensure_decidable(item)
+    _ensure_decidable(item, payload)
 
     if payload.decision == "APPROVED":
         chosen_text = (

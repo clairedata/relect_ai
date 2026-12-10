@@ -67,7 +67,9 @@ function needsReview(it: QCItem): boolean {
   if (
     it.ai_status === "SEMANTIC_ANOMALY" ||
     it.ai_status === "AI_ERROR" ||
-    it.review_status === "CONFLICT"
+    it.review_status === "CONFLICT" ||
+    // After a real send the text becomes the new reference: keep the answer in view
+    it.review_status === "PUSHED"
   ) {
     return true;
   }
@@ -82,8 +84,14 @@ function isDecided(it: QCItem): boolean {
   return it.review_status === "APPROVED" || it.review_status === "REJECTED" || it.review_status === "PUSHED";
 }
 
+/** No quick validate/reject or bulk action: sent answers and conflicts. */
 function isLockedForDecision(it: QCItem): boolean {
   return it.review_status === "PUSHED" || it.review_status === "CONFLICT";
+}
+
+/** The text can still be edited (a sent answer is re-sent with the new text). */
+function isEditable(it: QCItem): boolean {
+  return it.review_status !== "CONFLICT";
 }
 
 export function ReviewWorkspace({
@@ -326,7 +334,13 @@ export function ReviewWorkspace({
 
   const handleDecideSingle = useCallback(
     async (item: QCItem, decision: "APPROVED" | "REJECTED", finalText?: string) => {
-      if (isLockedForDecision(item)) return;
+      // A sent answer only accepts a new edited text (re-sent to Askia)
+      const isResend = item.review_status === "PUSHED" && decision === "APPROVED" && finalText !== undefined;
+      if (isLockedForDecision(item) && !isResend) return;
+      if (isResend && finalText.trim() === (item.human_final_text ?? item.raw_text).trim()) {
+        setEditingItemId(null);
+        return;
+      }
       const chosen =
         decision === "APPROVED"
           ? finalText ?? item.human_final_text ?? item.ai_proposed_text ?? item.raw_text
@@ -427,6 +441,35 @@ export function ReviewWorkspace({
     [batch, reanalyze]
   );
 
+  const handleRestoreOriginal = useCallback(
+    async (item: QCItem) => {
+      if (
+        !window.confirm(
+          "Restaurer le texte d'origine de cette réponse ?" +
+            (askiaReadOnly ? "" : "\nLa valeur sera réécrite dans Askia.")
+        )
+      ) {
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await qcApi.rollbackCell(username, item.item_id, 0);
+        await loadMatrix(true);
+        if (batch) await onRefreshBatch(batch.batch_id);
+        setBanner({
+          tone: res.success ? "success" : "error",
+          message: res.success ? "Texte d'origine restauré : la réponse est de nouveau à relire." : res.message,
+          reminder: res.askia_sync_reminder,
+        });
+      } catch (err) {
+        showError(err, "Restauration impossible");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [askiaReadOnly, batch, loadMatrix, onRefreshBatch, username]
+  );
+
   const handleAssign = async (assignee: string | null) => {
     if (!batch) return;
     setBusy(true);
@@ -515,6 +558,9 @@ export function ReviewWorkspace({
         const next =
           idx === -1 ? 0 : e.key === "ArrowDown" ? Math.min(visibleItems.length - 1, idx + 1) : Math.max(0, idx - 1);
         setActiveItemId(visibleItems[next].item_id);
+      } else if (current && key === "e" && isEditable(current)) {
+        e.preventDefault();
+        setEditingItemId(current.item_id);
       } else if (current && !isLockedForDecision(current)) {
         if (key === "v") {
           e.preventDefault();
@@ -522,9 +568,6 @@ export function ReviewWorkspace({
         } else if (key === "r") {
           e.preventDefault();
           void handleDecideSingle(current, "REJECTED");
-        } else if (key === "e") {
-          e.preventDefault();
-          setEditingItemId(current.item_id);
         }
       }
     };
@@ -980,6 +1023,7 @@ export function ReviewWorkspace({
                           onStartEdit={() => setEditingItemId(it.item_id)}
                           onCancelEdit={() => setEditingItemId(null)}
                           onDecide={(decision, text) => void handleDecideSingle(it, decision, text)}
+                          onRestoreOriginal={() => void handleRestoreOriginal(it)}
                         />
                       ))}
                     </Fragment>
@@ -1088,6 +1132,7 @@ const ReviewRow = memo(function ReviewRow({
   onStartEdit,
   onCancelEdit,
   onDecide,
+  onRestoreOriginal,
 }: {
   item: QCItem;
   shortcut: string;
@@ -1101,10 +1146,13 @@ const ReviewRow = memo(function ReviewRow({
   onStartEdit: () => void;
   onCancelEdit: () => void;
   onDecide: (decision: "APPROVED" | "REJECTED", text?: string) => void;
+  onRestoreOriginal: () => void;
 }) {
   const proposal = it.human_final_text ?? it.ai_proposed_text ?? it.raw_text;
   const changed = proposal !== it.raw_text;
   const locked = isLockedForDecision(it);
+  const editable = isEditable(it);
+  const pushed = it.review_status === "PUSHED";
   const manuallyEdited =
     it.human_final_text !== null && it.human_final_text !== (it.ai_proposed_text ?? it.raw_text);
   const status = REVIEW_STATUS[it.review_status];
@@ -1137,9 +1185,14 @@ const ReviewRow = memo(function ReviewRow({
       <td className="px-3 py-3 break-words text-ink-700">
         {changed ? <DiffViewer before={it.raw_text} after={proposal} mode="before" /> : it.raw_text}
       </td>
-      <td className="px-3 py-3" onDoubleClick={() => !locked && onStartEdit()}>
+      <td className="px-3 py-3" onDoubleClick={() => editable && onStartEdit()}>
         {editing ? (
-          <InlineEditor initialValue={proposal} onCancel={onCancelEdit} onSave={(v) => onDecide("APPROVED", v)} />
+          <InlineEditor
+            initialValue={proposal}
+            saveLabel={pushed ? "Renvoyer ce texte" : "Valider ce texte"}
+            onCancel={onCancelEdit}
+            onSave={(v) => onDecide("APPROVED", v)}
+          />
         ) : (
           <div className="group flex items-start gap-2">
             <div className="min-w-0 flex-1 space-y-1">
@@ -1150,7 +1203,7 @@ const ReviewRow = memo(function ReviewRow({
                 {manuallyEdited ? <span className="text-brand-700">Texte modifié manuellement</span> : <AiNote item={it} />}
               </div>
             </div>
-            {!locked && (
+            {editable && (
               <button
                 type="button"
                 title="Modifier le texte (E)"
@@ -1172,6 +1225,35 @@ const ReviewRow = memo(function ReviewRow({
           {locked || it.review_status !== "UNREVIEWED" ? (
             <Badge tone={status.tone}>{status.label}</Badge>
           ) : null}
+          {pushed && (
+            <div className="flex flex-col items-end gap-1">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                icon={<Pencil className="h-3.5 w-3.5" />}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onStartEdit();
+                }}
+                title="Corriger à nouveau puis renvoyer (E)"
+              >
+                Modifier
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRestoreOriginal();
+                }}
+                title="Remettre le texte saisi à l'origine (historique versionné)"
+              >
+                Restaurer l&apos;original
+              </Button>
+            </div>
+          )}
           {!locked && (
             <div className="flex gap-1">
               <button
@@ -1218,10 +1300,12 @@ const ReviewRow = memo(function ReviewRow({
 
 const InlineEditor = memo(function InlineEditor({
   initialValue,
+  saveLabel = "Valider ce texte",
   onCancel,
   onSave,
 }: {
   initialValue: string;
+  saveLabel?: string;
   onCancel: () => void;
   onSave: (value: string) => void;
 }) {
@@ -1245,7 +1329,7 @@ const InlineEditor = memo(function InlineEditor({
           Annuler
         </Button>
         <Button size="sm" variant="primary" onClick={() => onSave(draft)}>
-          Valider ce texte
+          {saveLabel}
         </Button>
       </div>
     </div>

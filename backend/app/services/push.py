@@ -102,6 +102,13 @@ def push_approved_to_askia(
                 if was_truncated:
                     outcome_truncated.append(item.item_id)
                 version_num = _next_version_number(session, item)
+                # Re-sent answer: the previous version is the last simulated text, not the original
+                last = (
+                    session.query(QCVersionHistory)
+                    .filter(QCVersionHistory.item_id == item.item_id)
+                    .order_by(QCVersionHistory.version_number.desc())
+                    .first()
+                )
                 session.add(
                     QCVersionHistory(
                         push_group_id=push_group_id,
@@ -112,7 +119,7 @@ def push_approved_to_askia(
                         loop_iteration=item.loop_iteration,
                         question_shortcut=item.question_shortcut,
                         version_number=version_num,
-                        previous_text=item.raw_text,
+                        previous_text=last.applied_text if last else item.raw_text,
                         applied_text=final_text,
                         action_type="LOCAL_SIMULATION",
                         applied_by=username,
