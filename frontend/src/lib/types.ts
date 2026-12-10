@@ -106,6 +106,17 @@ export interface QCItem {
   reviewed_at: string | null;
   /** Precoded question: modalities coded by the interviewer in the paired closed question */
   precoded_codes?: string | null;
+  precoded_code_ids?: number[] | null;
+  /** Coding before the first rectification */
+  precoded_original_codes?: string | null;
+}
+
+export interface PrecodedQuestion {
+  question_shortcut: string;
+  max_responses: number;
+  /** False when the study is read-only: the coding can only be viewed */
+  editable: boolean;
+  options: { id: number; caption: string }[];
 }
 
 export interface ClaimResult {

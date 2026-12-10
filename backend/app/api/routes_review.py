@@ -1,6 +1,7 @@
 """Routes for claiming items, reviewing proposals, and pushing to Askia SQL."""
 
 import asyncio
+import json
 import re
 from collections import defaultdict
 
@@ -21,7 +22,7 @@ from app.api.routes_batches import schedule_ai_pipeline
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.security import enforce_truncation_guard
-from app.db.askia_gateway import AskiaGateway
+from app.db.askia_gateway import AskiaGateway, is_gateway_read_only_for
 from app.db.models import QCBatch, QCInterviewReview, QCItem, utc_now
 from app.db.qex_parser import is_seed_question_name
 from app.schemas.qc import (
@@ -35,14 +36,23 @@ from app.schemas.qc import (
     ItemDecisionIn,
     MatrixColumnOut,
     MatrixInterviewRowOut,
+    PrecodedOptionOut,
+    PrecodedQuestionOut,
     PushRequestIn,
     PushResultOut,
     QCItemOut,
+    RecodeIn,
     RefreshConflictsIn,
     RefreshConflictsOut,
 )
 from app.services.conflicts import refresh_conflict_items
 from app.services.instructions import get_global_instructions_text
+from app.services.precoded import (
+    RecodeConflictError,
+    RecodeNotAllowedError,
+    load_precoded_config,
+    recode_item,
+)
 from app.services.push import push_approved_to_askia
 from app.services.review import (
     DecisionNotAllowedError,
@@ -81,6 +91,8 @@ def _item_to_out(item: QCItem) -> QCItemOut:
         reviewed_by=item.reviewed_by,
         reviewed_at=item.reviewed_at,
         precoded_codes=item.precoded_codes,
+        precoded_code_ids=(json.loads(item.precoded_code_ids) if item.precoded_code_ids else None),
+        precoded_original_codes=item.precoded_original_codes,
     )
 
 
@@ -275,6 +287,51 @@ def submit_item_decision(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+    return _item_to_out(item)
+
+
+@router.get("/batches/{batch_id}/precoded-questions", response_model=list[PrecodedQuestionOut])
+def list_precoded_questions(
+    batch_id: int,
+    session: Session = Depends(get_staging_session),
+    gateway: AskiaGateway = Depends(get_askia_gateway),
+) -> list[PrecodedQuestionOut]:
+    batch = session.get(QCBatch, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lot introuvable")
+    writable = not is_gateway_read_only_for(gateway, batch.survey_id)
+    return [
+        PrecodedQuestionOut(
+            question_shortcut=column,
+            max_responses=cfg.max_responses,
+            editable=writable and bool(cfg.closed_column) and all(o.id for o in cfg.options),
+            options=[PrecodedOptionOut(id=o.id, caption=o.caption) for o in cfg.options],
+        )
+        for column, cfg in load_precoded_config(batch).items()
+    ]
+
+
+@router.post("/items/{item_id}/recode", response_model=QCItemOut)
+def recode_precoded_item(
+    item_id: int,
+    payload: RecodeIn,
+    session: Session = Depends(get_staging_session),
+    gateway: AskiaGateway = Depends(get_askia_gateway),
+    username: str = Depends(get_current_user),
+) -> QCItemOut:
+    try:
+        item = recode_item(session, gateway, item_id, payload.code_ids, username)
+    except RecodeNotAllowedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RecodeConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{exc} : le codage actuel a été rechargé, vérifiez-le puis recommencez.",
+        ) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return _item_to_out(item)
 
 

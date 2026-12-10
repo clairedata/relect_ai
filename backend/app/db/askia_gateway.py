@@ -97,6 +97,8 @@ class OpenQuestionInfo:
     precoded_with: str = ""
     precoded_closed_column: str | None = None
     precoded_options: list[str] = field(default_factory=list)
+    precoded_option_ids: list[int] = field(default_factory=list)
+    precoded_max_responses: int = 1
 
 
 @dataclass(slots=True)
@@ -122,6 +124,7 @@ class ExtractedVerbatim:
     raw_text: str
     raw_hash: bytes
     precoded_codes: str | None = None
+    precoded_code_ids: list[int] | None = None
 
 
 def table_belongs_to_survey(table_name: str, survey_id: int) -> bool:
@@ -157,6 +160,25 @@ class AskiaCellUpdate:
 
 
 @dataclass(slots=True)
+class AskiaRecodeRequest:
+    """Replace the coded responses of the closed half of a precoded question."""
+
+    survey_id: int
+    target_table: str
+    interview_id: int
+    closed_column: str
+    expected_ids: list[int]
+    new_ids: list[int]
+
+
+@dataclass(slots=True)
+class AskiaRecodeOutcome:
+    success: bool
+    current_ids: list[int]
+    error_message: str | None = None
+
+
+@dataclass(slots=True)
 class AskiaPushOutcome:
     success: bool
     conflict_item_ids: list[int]
@@ -185,6 +207,8 @@ class AskiaGateway(Protocol):
     def apply_updates_transactionally(
         self, updates: list[AskiaCellUpdate]
     ) -> AskiaPushOutcome: ...
+
+    def replace_closed_codes(self, request: AskiaRecodeRequest) -> AskiaRecodeOutcome: ...
 
 
 class SqlServerAskiaGateway:
@@ -404,14 +428,22 @@ class SqlServerAskiaGateway:
                         if is_precoded and modalities
                         else []
                     ),
+                    precoded_option_ids=(
+                        list(modalities.by_question.get(closed_qid, []))
+                        if is_precoded and modalities
+                        else []
+                    ),
+                    precoded_max_responses=(
+                        qdict[closed_qid].max_responses if is_precoded else 1
+                    ),
                 )
             )
         return results
 
     def _closed_codes_by_interview(
         self, conn, survey_id: int, tbl: str, interview_tbl: str, closed_column: str
-    ) -> dict[int, str]:
-        """Captions coded by the interviewer in the closed half of a precoded question."""
+    ) -> dict[int, tuple[list[int], str]]:
+        """Codes (and captions) chosen by the interviewer in the closed half of a precoded question."""
         closed_qid = int(closed_column[4:])
         with self.cca_engine.connect() as cca_conn:
             blob = self._load_qex_blob(cca_conn, survey_id)
@@ -431,16 +463,18 @@ class SqlServerAskiaGateway:
             ),
             {"qid": closed_qid},
         ).mappings().all()
-        coded: dict[int, list[str]] = {}
+        coded: dict[int, list[int]] = {}
         for row in rows:
             code = int(row["ClosedData"])
             if code < 0:
                 continue
-            caption = captions.get(code, f"modalité n°{code}")
             values = coded.setdefault(int(row["InterviewID"]), [])
-            if caption not in values:
-                values.append(caption)
-        return {iid: " ; ".join(values) for iid, values in coded.items()}
+            if code not in values:
+                values.append(code)
+        return {
+            iid: (ids, " ; ".join(captions.get(c, f"modalité n°{c}") for c in ids))
+            for iid, ids in coded.items()
+        }
 
     def list_open_questions(
         self, survey_id: int, include_hidden: bool = True
@@ -604,7 +638,12 @@ class SqlServerAskiaGateway:
                                 raw_text=raw_text,
                                 raw_hash=compute_askia_text_hash(raw_text),
                                 precoded_codes=(
-                                    coded.get(int(row["InterviewID"]), "(aucune modalité codée)")
+                                    coded.get(int(row["InterviewID"]), ([], "(aucune modalité codée)"))[1]
+                                    if q.precoded_closed_column
+                                    else None
+                                ),
+                                precoded_code_ids=(
+                                    coded.get(int(row["InterviewID"]), ([], ""))[0]
                                     if q.precoded_closed_column
                                     else None
                                 ),
@@ -652,6 +691,82 @@ class SqlServerAskiaGateway:
                         )
                     )
         return extracted
+
+    def replace_closed_codes(self, request: AskiaRecodeRequest) -> AskiaRecodeOutcome:
+        """Rewrite the ClosedData rows of one interview / closed question in one transaction,
+        only if Askia still holds the codes the reviewer saw (optimistic check)."""
+        tbl = validate_sql_identifier(request.target_table)
+        col = validate_sql_identifier(request.closed_column)
+        if not self._is_eav_table(tbl, col):
+            raise ValueError("Rectification du codage disponible uniquement pour les tables Askia####Data")
+        if self.is_read_only_for(request.survey_id) or not table_belongs_to_survey(
+            tbl, int(request.survey_id)
+        ):
+            raise PermissionError(
+                f"L'étude #{request.survey_id} est en lecture seule : codage non modifiable"
+            )
+        engine = self.surveys_write_engine if self.read_only else self.surveys_engine
+        assert engine is not None
+        qid = int(col[4:])
+        params = {"iid": int(request.interview_id), "qid": qid}
+        with engine.begin() as conn:
+            rows = conn.execute(
+                text(
+                    f"SELECT DataOrder, LoopID1, ClosedData, Duration, AnonymizationType "
+                    f"FROM [dbo].[{tbl}] WITH (UPDLOCK, HOLDLOCK) "
+                    f"WHERE InterviewID = :iid AND QuestionID = :qid ORDER BY DataOrder"
+                ),
+                params,
+            ).mappings().all()
+            if any(r["LoopID1"] is not None for r in rows):
+                return AskiaRecodeOutcome(
+                    success=False,
+                    current_ids=[],
+                    error_message="Question dans une boucle : rectification non prise en charge",
+                )
+            current = [int(r["ClosedData"]) for r in rows if r["ClosedData"] is not None]
+            if current != list(request.expected_ids):
+                return AskiaRecodeOutcome(
+                    success=False,
+                    current_ids=current,
+                    error_message="Le codage a été modifié dans Askia depuis l'extraction",
+                )
+            first = rows[0] if rows else None
+            conn.execute(
+                text(
+                    f"DELETE FROM [dbo].[{tbl}] "
+                    f"WHERE InterviewID = :iid AND QuestionID = :qid AND LoopID1 IS NULL"
+                ),
+                params,
+            )
+            for order, code in enumerate(request.new_ids, start=1):
+                conn.execute(
+                    text(
+                        f"INSERT INTO [dbo].[{tbl}] "
+                        f"(InterviewID, LoopID1, QuestionID, DataOrder, Duration, AnonymizationType, ClosedData) "
+                        f"VALUES (:iid, NULL, :qid, :ord, :dur, :anon, :code)"
+                    ),
+                    {
+                        **params,
+                        "ord": order,
+                        "dur": first["Duration"] if (first is not None and order == 1) else None,
+                        "anon": (
+                            first["AnonymizationType"]
+                            if first is not None and first["AnonymizationType"] is not None
+                            else 0
+                        ),
+                        "code": int(code),
+                    },
+                )
+        logger.info(
+            "askia_closed_codes_replaced",
+            survey_id=request.survey_id,
+            interview_id=request.interview_id,
+            question=col,
+            previous=current,
+            new=list(request.new_ids),
+        )
+        return AskiaRecodeOutcome(success=True, current_ids=list(request.new_ids))
 
     def get_interview_seeds(
         self, survey_id: int, interview_ids: list[int]
@@ -932,6 +1047,9 @@ class SandboxAskiaGateway:
         self, survey_id: int, interview_ids: list[int]
     ) -> dict[int, str]:
         return _resolve_interview_seeds(self, survey_id, interview_ids)
+
+    def replace_closed_codes(self, request: AskiaRecodeRequest) -> AskiaRecodeOutcome:
+        raise ValueError("Le bac à sable ne contient pas de questions précodées")
 
     def apply_updates_transactionally(
         self, updates: list[AskiaCellUpdate]

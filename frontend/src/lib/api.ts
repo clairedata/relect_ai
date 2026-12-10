@@ -1,4 +1,5 @@
 import type {
+  PrecodedQuestion,
   Account,
   AiInstructions,
   AppUser,
@@ -206,6 +207,15 @@ export const qcApi = {
   releaseLocks: (user: string, batchId: number) =>
     apiFetch<{ released_count: number }>(`/api/batches/${batchId}/release`, user, {
       method: "POST",
+    }),
+
+  listPrecodedQuestions: (user: string, batchId: number) =>
+    apiFetch<PrecodedQuestion[]>(`/api/batches/${batchId}/precoded-questions`, user),
+
+  recodeItem: (user: string, itemId: number, codeIds: number[]) =>
+    apiFetch<QCItem>(`/api/items/${itemId}/recode`, user, {
+      method: "POST",
+      body: JSON.stringify({ code_ids: codeIds }),
     }),
 
   decideItem: (

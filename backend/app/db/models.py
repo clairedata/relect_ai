@@ -116,6 +116,9 @@ class QCItem(StagingBase):
     raw_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False)
     # Precoded question: modalities the interviewer coded in the paired closed question
     precoded_codes: Mapped[str | None] = mapped_column(UnicodeText, nullable=True)
+    # JSON list of the response ids currently coded in Askia, and the coding before any change
+    precoded_code_ids: Mapped[str | None] = mapped_column(UnicodeText, nullable=True)
+    precoded_original_codes: Mapped[str | None] = mapped_column(UnicodeText, nullable=True)
 
     ai_status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING")
     ai_proposed_text: Mapped[str | None] = mapped_column(UnicodeText, nullable=True)
@@ -134,6 +137,26 @@ class QCItem(StagingBase):
     history_entries: Mapped[list["QCVersionHistory"]] = relationship(
         "QCVersionHistory", back_populates="item"
     )
+
+
+class QCRecodeHistory(StagingBase):
+    """Audit trail of coding rectifications on precoded questions (ClosedData in Askia)."""
+
+    __tablename__ = "qc_recode_history"
+    __table_args__ = (Index("ix_qc_recode_cell", "survey_id", "interview_id", "closed_column"),)
+
+    recode_id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    item_id: Mapped[int] = mapped_column(BigIntPK, ForeignKey("qc_items.item_id"), nullable=False)
+    survey_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_table: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    interview_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    closed_column: Mapped[str] = mapped_column(Unicode(128), nullable=False)
+    previous_ids: Mapped[str] = mapped_column(UnicodeText, nullable=False)
+    new_ids: Mapped[str] = mapped_column(UnicodeText, nullable=False)
+    previous_captions: Mapped[str] = mapped_column(UnicodeText, nullable=False)
+    new_captions: Mapped[str] = mapped_column(UnicodeText, nullable=False)
+    applied_by: Mapped[str] = mapped_column(Unicode(128), nullable=False)
+    applied_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
 
 
 class QCVersionHistory(StagingBase):

@@ -42,6 +42,8 @@ class QexQuestionMeta:
     position: int = 0
     qtype: int | None = None
     is_question: bool = True
+    # Closed questions: maximum number of responses (1 = single choice)
+    max_responses: int = 1
 
 
 @dataclass(slots=True)
@@ -101,10 +103,14 @@ def _record_shape(raw: bytes, record_pos: int, end_p: int) -> dict:
         return {"position": record_pos}
     is_question = struct.unpack_from("<H", raw, end_p)[0] == 1
     qtype = struct.unpack_from("<H", raw, end_p + 4)[0]
+    max_responses = 1
+    if end_p + 34 <= len(raw):
+        max_responses = max(1, min(struct.unpack_from("<I", raw, end_p + 30)[0], 1000))
     return {
         "position": record_pos,
         "qtype": qtype if is_question else None,
         "is_question": is_question,
+        "max_responses": max_responses,
     }
 
 

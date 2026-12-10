@@ -66,6 +66,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("qc_batches", "assigned_to", "NVARCHAR(128)"),
     ("qc_batches", "precoded_options", "NVARCHAR(MAX)"),
     ("qc_items", "precoded_codes", "NVARCHAR(MAX)"),
+    ("qc_items", "precoded_code_ids", "NVARCHAR(MAX)"),
+    ("qc_items", "precoded_original_codes", "NVARCHAR(MAX)"),
 )
 
 

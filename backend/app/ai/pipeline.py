@@ -1,7 +1,6 @@
 """Asynchronous AI batching pipeline (cell-level + global interview coherence)."""
 
 import asyncio
-import json
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
@@ -157,13 +156,9 @@ def recover_interrupted_batches(session_factory: sessionmaker[Session]) -> list[
 
 
 def _load_precoded_options(batch: QCBatch) -> dict[str, list[str]]:
-    if not batch.precoded_options:
-        return {}
-    try:
-        data = json.loads(batch.precoded_options)
-    except ValueError:
-        return {}
-    return {str(k): [str(v) for v in vals] for k, vals in data.items() if isinstance(vals, list)}
+    from app.services.precoded import load_precoded_config
+
+    return {column: cfg.captions for column, cfg in load_precoded_config(batch).items()}
 
 
 def _norm_caption(value: str) -> str:

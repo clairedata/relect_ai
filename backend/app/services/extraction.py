@@ -11,6 +11,7 @@ from app.db.askia_gateway import AskiaGateway, OpenQuestionSelection
 from app.db.models import QCBatch, QCInterviewReview, QCItem
 from app.db.qex_parser import is_seed_question_name
 from app.schemas.qc import BatchCreateIn, BatchOut, BatchStatsOut
+from app.services.precoded import PrecodedConfig, PrecodedOption, dump_precoded_config
 
 logger = get_logger(__name__)
 
@@ -96,7 +97,7 @@ def create_extraction_batch(
     }
     selections: list[OpenQuestionSelection] = []
     selected_pairs: set[tuple[str, str]] = set()
-    precoded_options: dict[str, list[str]] = {}
+    precoded_options: dict[str, PrecodedConfig] = {}
     for sel in payload.questions:
         meta = available_meta.get((sel.table_name, sel.column_name))
         if meta is None:
@@ -120,7 +121,16 @@ def create_extraction_batch(
             )
         )
         if meta.is_precoded:
-            precoded_options[meta.column_name] = list(meta.precoded_options)
+            precoded_options[meta.column_name] = PrecodedConfig(
+                closed_column=meta.precoded_closed_column,
+                max_responses=meta.precoded_max_responses,
+                options=[
+                    PrecodedOption(id=rid, caption=caption)
+                    for rid, caption in zip(
+                        meta.precoded_option_ids, meta.precoded_options, strict=False
+                    )
+                ],
+            )
 
     # Automatically attach SEED identifier columns as non-controlled interview metadata
     for (tbl, col), meta in available_meta.items():
@@ -144,9 +154,7 @@ def create_extraction_batch(
         created_by=username,
         assigned_to=username,
         status="EXTRACTING",
-        precoded_options=(
-            json.dumps(precoded_options, ensure_ascii=False) if precoded_options else None
-        ),
+        precoded_options=dump_precoded_config(precoded_options),
     )
     session.add(batch)
     session.flush()
@@ -168,6 +176,9 @@ def create_extraction_batch(
                 raw_text=row.raw_text,
                 raw_hash=row.raw_hash,
                 precoded_codes=row.precoded_codes,
+                precoded_code_ids=(
+                    json.dumps(row.precoded_code_ids) if row.precoded_code_ids is not None else None
+                ),
                 ai_status="SKIPPED" if is_seed else "PENDING",
                 ai_reason="Identifiant SEED (non contrôlé)" if is_seed else None,
                 review_status="UNREVIEWED",

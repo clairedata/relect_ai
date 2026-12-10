@@ -31,7 +31,8 @@ import {
   inputClass,
 } from "@/components/ui";
 import { qcApi } from "@/lib/api";
-import type { Batch, BatchMatrix, QCItem } from "@/lib/types";
+import type { Batch, BatchMatrix, PrecodedQuestion, QCItem } from "@/lib/types";
+import { RecodeModal } from "@/components/RecodeModal";
 
 interface ReviewWorkspaceProps {
   username: string;
@@ -147,6 +148,29 @@ export function ReviewWorkspace({
     setBanner(null);
     setQuestionFilter("ALL");
   }, [batchId]);
+
+  const [precodedQuestions, setPrecodedQuestions] = useState<Record<string, PrecodedQuestion>>({});
+  const [recodingItem, setRecodingItem] = useState<QCItem | null>(null);
+
+  useEffect(() => {
+    setRecodingItem(null);
+    if (batchId === null) {
+      setPrecodedQuestions({});
+      return;
+    }
+    let cancelled = false;
+    qcApi
+      .listPrecodedQuestions(username, batchId)
+      .then((list) => {
+        if (!cancelled) setPrecodedQuestions(Object.fromEntries(list.map((q) => [q.question_shortcut, q])));
+      })
+      .catch(() => {
+        if (!cancelled) setPrecodedQuestions({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [batchId, username]);
 
   const loadMatrix = useCallback(
     async (silent = false) => {
@@ -331,6 +355,21 @@ export function ReviewWorkspace({
 
   const showError = (err: unknown, fallback: string) =>
     setBanner({ tone: "error", message: err instanceof Error ? err.message : fallback });
+
+  const handleRecode = async (item: QCItem, codeIds: number[]) => {
+    setBusy(true);
+    try {
+      await qcApi.recodeItem(username, item.item_id, codeIds);
+      setRecodingItem(null);
+      setBanner({ tone: "success", message: "Codage rectifié et écrit dans Askia." });
+    } catch (err) {
+      setRecodingItem(null);
+      showError(err, "Rectification du codage impossible");
+    } finally {
+      await loadMatrix(true);
+      setBusy(false);
+    }
+  };
 
   const handleDecideSingle = useCallback(
     async (item: QCItem, decision: "APPROVED" | "REJECTED", finalText?: string) => {
@@ -622,6 +661,15 @@ export function ReviewWorkspace({
 
   return (
     <div className="space-y-4">
+      {recodingItem && precodedQuestions[recodingItem.question_shortcut] && (
+        <RecodeModal
+          item={recodingItem}
+          question={precodedQuestions[recodingItem.question_shortcut]}
+          busy={busy}
+          onClose={() => setRecodingItem(null)}
+          onSave={(codeIds) => void handleRecode(recodingItem, codeIds)}
+        />
+      )}
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
@@ -1024,6 +1072,8 @@ export function ReviewWorkspace({
                           onCancelEdit={() => setEditingItemId(null)}
                           onDecide={(decision, text) => void handleDecideSingle(it, decision, text)}
                           onRestoreOriginal={() => void handleRestoreOriginal(it)}
+                          canRecode={Boolean(precodedQuestions[it.question_shortcut]?.editable)}
+                          onRecode={() => setRecodingItem(it)}
                         />
                       ))}
                     </Fragment>
@@ -1133,6 +1183,8 @@ const ReviewRow = memo(function ReviewRow({
   onCancelEdit,
   onDecide,
   onRestoreOriginal,
+  canRecode,
+  onRecode,
 }: {
   item: QCItem;
   shortcut: string;
@@ -1147,6 +1199,8 @@ const ReviewRow = memo(function ReviewRow({
   onCancelEdit: () => void;
   onDecide: (decision: "APPROVED" | "REJECTED", text?: string) => void;
   onRestoreOriginal: () => void;
+  canRecode: boolean;
+  onRecode: () => void;
 }) {
   const proposal = it.human_final_text ?? it.ai_proposed_text ?? it.raw_text;
   const changed = proposal !== it.raw_text;
@@ -1186,7 +1240,31 @@ const ReviewRow = memo(function ReviewRow({
         {changed ? <DiffViewer before={it.raw_text} after={proposal} mode="before" /> : it.raw_text}
         {it.precoded_codes != null && (
           <div className="mt-1.5 rounded-md bg-violet-50 px-2 py-1 text-xs text-violet-800">
-            <span className="font-medium">Codé :</span> {it.precoded_codes}
+            <div className="flex items-start justify-between gap-2">
+              <span>
+                <span className="font-medium">
+                  {it.precoded_original_codes != null ? "Codé (rectifié) :" : "Codé :"}
+                </span>{" "}
+                {it.precoded_codes}
+              </span>
+              {canRecode && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRecode();
+                  }}
+                  className="shrink-0 font-medium text-violet-700 underline-offset-2 hover:underline disabled:opacity-50"
+                  title="Choisir d'autres modalités : écrit dans Askia"
+                >
+                  Modifier le codage
+                </button>
+              )}
+            </div>
+            {it.precoded_original_codes != null && (
+              <div className="mt-0.5 text-violet-600/80">Avant : {it.precoded_original_codes}</div>
+            )}
           </div>
         )}
       </td>

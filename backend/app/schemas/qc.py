@@ -101,6 +101,24 @@ class QCItemOut(BaseModel):
     reviewed_by: str | None
     reviewed_at: datetime | None
     precoded_codes: str | None = None
+    precoded_code_ids: list[int] | None = None
+    precoded_original_codes: str | None = None
+
+
+class RecodeIn(BaseModel):
+    code_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
+class PrecodedOptionOut(BaseModel):
+    id: int
+    caption: str
+
+
+class PrecodedQuestionOut(BaseModel):
+    question_shortcut: str
+    max_responses: int
+    editable: bool
+    options: list[PrecodedOptionOut]
 
 
 class ClaimItemsIn(BaseModel):

@@ -250,3 +250,147 @@ async def test_a_modality_caption_never_replaces_the_verbatim(test_engines, test
         item = session.get(QCItem, ids[0])
         assert item.ai_status == "SEMANTIC_ANOMALY"
         assert item.ai_proposed_text == "sdfsdf"
+
+
+# --- Rectifying the coding of a precoded answer -------------------------------------------
+
+
+class _FakeEavGateway:
+    """Stands for SQL Server: holds the ClosedData codes of one interview / question."""
+
+    def __init__(self, codes, writable=True):
+        self.codes = list(codes)
+        self.read_only = True
+        self.writable = writable
+        self.requests = []
+
+    def is_read_only_for(self, survey_id):
+        return not self.writable
+
+    def replace_closed_codes(self, request):
+        from app.db.askia_gateway import AskiaRecodeOutcome
+
+        self.requests.append(request)
+        if request.expected_ids != self.codes:
+            return AskiaRecodeOutcome(
+                success=False, current_ids=list(self.codes), error_message="Le codage a été modifié"
+            )
+        self.codes = list(request.new_ids)
+        return AskiaRecodeOutcome(success=True, current_ids=list(self.codes))
+
+
+def _recode_batch(SessionLocal, codes=(3885, 3890), max_responses=2):
+    from app.services.precoded import PrecodedConfig, PrecodedOption, dump_precoded_config
+
+    with SessionLocal() as session:
+        batch = QCBatch(
+            survey_id=148,
+            survey_name="T",
+            created_by="alice",
+            status="READY_FOR_REVIEW",
+            precoded_options=dump_precoded_config(
+                {
+                    "QID_103703": PrecodedConfig(
+                        closed_column="QID_505",
+                        max_responses=max_responses,
+                        options=[
+                            PrecodedOption(3884, "AB - Agriculture biologique"),
+                            PrecodedOption(3885, "Label bio européen"),
+                            PrecodedOption(3890, "IGP"),
+                        ],
+                    )
+                }
+            ),
+        )
+        session.add(batch)
+        session.flush()
+        item = QCItem(
+            batch_id=batch.batch_id,
+            survey_id=148,
+            target_table="Askia0148Data",
+            interview_id=1,
+            question_shortcut="QID_103703",
+            question_label="[Précodée] Q12o — Labels",
+            raw_text="bio",
+            raw_hash=compute_askia_text_hash("bio"),
+            precoded_codes="Label bio européen ; IGP",
+            precoded_code_ids=json.dumps(list(codes)),
+            ai_status="SEMANTIC_ANOMALY",
+        )
+        session.add(item)
+        session.commit()
+        return batch.batch_id, item.item_id
+
+
+def test_recode_writes_new_codes_and_keeps_an_audit_trail(test_engines):
+    from app.db.models import QCRecodeHistory
+    from app.services.precoded import recode_item
+
+    _, _, SessionLocal = test_engines
+    _, item_id = _recode_batch(SessionLocal)
+    gateway = _FakeEavGateway([3885, 3890])
+    with SessionLocal() as session:
+        # Given in any order: written in questionnaire order
+        item = recode_item(session, gateway, item_id, [3885, 3884], "alice")
+        assert gateway.codes == [3884, 3885]
+        assert gateway.requests[0].closed_column == "QID_505"
+        assert item.precoded_codes == "AB - Agriculture biologique ; Label bio européen"
+        assert item.precoded_original_codes == "Label bio européen ; IGP"
+        history = session.query(QCRecodeHistory).one()
+        assert history.previous_captions == "Label bio européen ; IGP"
+        assert history.applied_by == "alice"
+
+        # A second change keeps the very first coding as "original"
+        item = recode_item(session, gateway, item_id, [3890], "alice")
+        assert item.precoded_original_codes == "Label bio européen ; IGP"
+        assert gateway.codes == [3890]
+
+
+def test_recode_refuses_invalid_choices_and_read_only_studies(test_engines):
+    from app.services.precoded import RecodeNotAllowedError, recode_item
+
+    _, _, SessionLocal = test_engines
+    _, item_id = _recode_batch(SessionLocal, max_responses=1, codes=(3885,))
+    gateway = _FakeEavGateway([3885])
+    with SessionLocal() as session:
+        for bad in ([], [9999], [3884, 3890], [3885]):
+            with pytest.raises(RecodeNotAllowedError):
+                recode_item(session, gateway, item_id, bad, "alice")
+        with pytest.raises(RecodeNotAllowedError):
+            recode_item(session, _FakeEavGateway([3885], writable=False), item_id, [3884], "alice")
+    assert gateway.requests == []
+
+
+def test_recode_conflict_reloads_what_askia_holds(test_engines):
+    from app.services.precoded import RecodeConflictError, recode_item
+
+    _, _, SessionLocal = test_engines
+    _, item_id = _recode_batch(SessionLocal)
+    gateway = _FakeEavGateway([3884])  # changed in Askia since the extraction
+    with SessionLocal() as session:
+        with pytest.raises(RecodeConflictError):
+            recode_item(session, gateway, item_id, [3890], "alice")
+        session.expire_all()
+        item = session.get(QCItem, item_id)
+        assert item.precoded_codes == "AB - Agriculture biologique"
+        assert json.loads(item.precoded_code_ids) == [3884]
+    assert gateway.codes == [3884]
+
+
+def test_recode_api_lists_choices_and_applies_them(client, test_engines):
+    from app.api.deps import get_askia_gateway
+
+    _, _, SessionLocal = test_engines
+    batch_id, item_id = _recode_batch(SessionLocal)
+    gateway = _FakeEavGateway([3885, 3890])
+    client.app.dependency_overrides[get_askia_gateway] = lambda: gateway
+
+    questions = client.get(f"/api/batches/{batch_id}/precoded-questions").json()
+    assert questions[0]["question_shortcut"] == "QID_103703"
+    assert questions[0]["editable"] is True and questions[0]["max_responses"] == 2
+    assert [o["id"] for o in questions[0]["options"]] == [3884, 3885, 3890]
+
+    r = client.post(f"/api/items/{item_id}/recode", json={"code_ids": [3884]})
+    assert r.status_code == 200, r.text
+    assert r.json()["precoded_code_ids"] == [3884]
+    assert client.post(f"/api/items/{item_id}/recode", json={"code_ids": [3884]}).status_code == 409
