@@ -8,6 +8,7 @@ from typing import ClassVar, Literal, Protocol
 import httpx
 from pydantic import BaseModel, Field
 
+from app.ai.privacy import PrivacyGuardProvider
 from app.ai.prompts import (
     GLOBAL_COMMAND_SYSTEM_PROMPT,
     INTERVIEW_COHERENCE_SYSTEM_PROMPT,
@@ -450,7 +451,7 @@ class GeminiProvider:
     async def _post_json(self, system_prompt: str, user_prompt: str) -> dict:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent?key={self.api_key}"
+            f"{self.model}:generateContent"
         )
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -464,7 +465,10 @@ class GeminiProvider:
         timeout = httpx.Timeout(self.timeout_seconds, connect=15.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
             try:
-                resp = await client.post(url, json=body)
+                # Key sent as header (never in the URL, which may end up in logs/proxies)
+                resp = await client.post(
+                    url, json=body, headers={"x-goog-api-key": self.api_key}
+                )
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 detail = f"{type(exc).__name__}: {exc}".rstrip(": ")
                 raise LLMProviderError(f"Gemini network/timeout error: {detail}", retryable=True) from exc
@@ -520,9 +524,13 @@ class GeminiProvider:
 
 
 def build_llm_provider(settings: Settings) -> LLMProvider:
-    """Instantiate the configured LLM provider."""
+    """Instantiate the configured LLM provider (external ones wrapped by the privacy guard)."""
     if settings.llm_provider == "mock":
         return MockLLMProvider()
+    return PrivacyGuardProvider(_build_external_provider(settings))
+
+
+def _build_external_provider(settings: Settings) -> LLMProvider:
     if settings.llm_provider == "openai":
         if not settings.llm_api_key:
             raise ValueError("LLM_API_KEY is required when LLM_PROVIDER=openai")

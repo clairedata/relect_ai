@@ -126,6 +126,7 @@ def test_qex_filtering_keeps_visible_and_seed_only():
 
 
 def test_bulk_decide_and_openai_default_model(client, test_settings):
+    from app.ai.privacy import PrivacyGuardProvider
     from app.ai.providers import OpenAICompatibleProvider, build_llm_provider
 
     # Verify OpenAI provider auto-picks gpt-4o-mini when llm_model is still gemini default
@@ -133,8 +134,10 @@ def test_bulk_decide_and_openai_default_model(client, test_settings):
         update={"llm_provider": "openai", "llm_api_key": "sk-test-key"}
     )
     prov = build_llm_provider(openai_settings)
-    assert isinstance(prov, OpenAICompatibleProvider)
-    assert prov.model == "gpt-4o-mini"
+    # External providers are always wrapped by the personal-data masking guard
+    assert isinstance(prov, PrivacyGuardProvider)
+    assert isinstance(prov.inner, OpenAICompatibleProvider)
+    assert prov.inner.model == "gpt-4o-mini"
 
     questions = client.get("/api/surveys/101/questions").json()
     create_resp = client.post(

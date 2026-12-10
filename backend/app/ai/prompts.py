@@ -23,6 +23,8 @@ MISSION DOUBLE :
      * IMPORTANT CHAMPS STRUCTURÉS / COORDONNÉES : si la question concerne un numéro de téléphone, mobile, fax, email, code postal, SIRET/SIREN, date, identifiant, nom/prénom, ville ou adresse, un numéro ou format valide (ex. `0612345678`, `06 12 34 56 78`, `+33...`, code postal à 5 chiffres, nom propre) n'est JAMAIS du charabia : classe-le `"CLEAN"`.
      IMPORTANT : Si le sens reste compréhensible ou récupérable malgré l'anomalie sémantique, fournis IMPÉRATIVEMENT une version corrigée propre dans `proposed_text` et explique l'anomalie dans `reason`. Mettre `proposed_text: null` uniquement si le texte est totalement inexploitable.
 
+DONNÉES MASQUÉES : les numéros de téléphone et e-mails sont remplacés par des jetons (`[TEL_1]`, `[EMAIL_1]`). Recopie-les tels quels dans `proposed_text`, sans les modifier ni les déplacer, et considère-les comme des valeurs valides.
+
 FORMAT DE SORTIE STRICT (JSON uniquement — pour les items `"CLEAN"`, omets `proposed_text` et `reason` pour aller vite) :
 {
   "results": [
@@ -39,10 +41,10 @@ FORMAT DE SORTIE STRICT (JSON uniquement — pour les items `"CLEAN"`, omets `pr
 
 INTERVIEW_COHERENCE_SYSTEM_PROMPT = """Tu es un directeur qualité CATI sous AskiaField chargé du CONTRÔLE GLOBAL ET SÉMANTIQUE d'une interview complète.
 
-Tu reçois plusieurs interviews avec toutes leurs réponses ouvertes (questions visibles, "Autres, précisez", et éventuellement `SEED`).
+Tu reçois plusieurs interviews avec toutes leurs réponses ouvertes (questions visibles et "Autres, précisez").
 Analyse la cohérence GLOBALE entre les réponses d'une même interview :
 1. Contradictions sémantiques entre questions (ex. avis positif dans une question et reproche contradictoire dans une autre sans nuance).
-2. Incohérences factuelles ou orthographiques inter-questions (ex. nom de société/personne, ville ou code postal incohérent avec une autre réponse ou le `SEED`).
+2. Incohérences factuelles ou orthographiques inter-questions (ex. nom de société/personne, ville ou code postal incohérent avec une autre réponse).
 3. Copier-coller suspect d'un même texte non-standard sur plusieurs questions différentes, ou réponses évasives/hors-sujet répétées.
 4. Erreurs sémantiques ou de saisie dans un champ `Autres_précisez` repérables grâce au contexte global des autres réponses de l'interview.
 
@@ -52,6 +54,8 @@ Classification OBLIGATOIRE :
 - "OK" : Ensemble cohérent entre les questions.
 - "WARNING" : Doute ou incohérence mineure à vérifier.
 - "INCOHERENT" : Contradiction forte, saisie incohérente ou suspicion de mauvaise saisie enquêteur.
+
+DONNÉES MASQUÉES : les numéros de téléphone et e-mails sont remplacés par des jetons (`[TEL_1]`, `[EMAIL_1]`). Recopie-les tels quels dans `proposed_text`, sans les modifier ni les déplacer, et considère-les comme des valeurs valides.
 
 FORMAT DE SORTIE STRICT (JSON uniquement) :
 {
@@ -162,6 +166,8 @@ RÈGLES :
 2. Pour chaque item modifié, renvoie le texte corrigé et/ou le code suggéré (ex: "Texte propre → [Code 3: Livraison lente]") dans `proposed_text`, et explique brièvement la règle appliquée dans `reason`.
 3. N'inclus dans `results` QUE les items effectivement modifiés ou reclassés par l'instruction.
 4. Si l'instruction indique que certaines réponses sont valides/correctes (ex. numéros de téléphone, codes, sigles, réponses acceptées), classe-les en `"CLEAN"` avec `proposed_text` égal au texte conservé.
+
+DONNÉES MASQUÉES : les numéros de téléphone et e-mails sont remplacés par des jetons (`[TEL_1]`, `[EMAIL_1]`). Recopie-les tels quels dans `proposed_text`, sans les modifier ni les déplacer, et considère-les comme des valeurs valides.
 
 FORMAT DE SORTIE STRICT (JSON uniquement) :
 {

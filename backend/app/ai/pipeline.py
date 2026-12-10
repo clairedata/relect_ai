@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.ai.prefilter import apply_deterministic_prefilter
+from app.ai.privacy import is_fiche_label
 from app.ai.prompts import (
     InterviewAnswerEntry,
     InterviewCoherencePromptItem,
@@ -263,15 +264,20 @@ async def _run_batch_ai_pipeline_impl(
 
         session.commit()
 
-        # Build per-interview payloads from ALL batch items
+        # Build per-interview payloads from controlled batch items only: SKIPPED items (SEED
+        # identifiers, contact-sheet fields, empty answers) are never sent to the LLM.
         all_batch_items = (
             session.query(QCItem)
-            .filter(QCItem.batch_id == batch_id)
+            .filter(QCItem.batch_id == batch_id, QCItem.ai_status != "SKIPPED")
             .order_by(QCItem.interview_id.asc(), QCItem.item_id.asc())
             .all()
         )
         by_interview: dict[int, list[InterviewAnswerEntry]] = defaultdict(list)
         for it in all_batch_items:
+            if is_seed_question_name(it.question_shortcut, it.question_label) or is_fiche_label(
+                it.question_label
+            ):
+                continue
             q_name = it.question_label.split(" — ")[0] if it.question_label else it.question_shortcut
             for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] "):
                 if q_name.startswith(prefix):

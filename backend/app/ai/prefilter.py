@@ -6,6 +6,7 @@ import unicodedata
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai.privacy import is_fiche_label
 from app.db.models import QCItem
 from app.db.qex_parser import is_seed_question_name
 
@@ -75,6 +76,7 @@ def apply_deterministic_prefilter(
     """
     stats = {
         "skipped_empty": 0,
+        "skipped_personal_data": 0,
         "standard_code_clean": 0,
         "hash_cache_reused": 0,
         "queued_for_ai": 0,
@@ -113,6 +115,14 @@ def apply_deterministic_prefilter(
             item.ai_proposed_text = None
             item.ai_reason = "Identifiant SEED (non contrôlé)"
             item.ai_confidence = 1.0
+            continue
+
+        if is_fiche_label(item.question_label):
+            item.ai_status = "SKIPPED"
+            item.ai_proposed_text = None
+            item.ai_reason = "Champ fiche (données personnelles, non envoyé à l'IA)"
+            item.ai_confidence = 1.0
+            stats["skipped_personal_data"] += 1
             continue
 
         if is_empty_or_punctuation(item.raw_text):

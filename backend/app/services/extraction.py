@@ -3,6 +3,7 @@
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from app.ai.privacy import FICHE_LABEL_PREFIX, is_fiche_label
 from app.core.logging import get_logger
 from app.db.askia_gateway import AskiaGateway, OpenQuestionSelection
 from app.db.models import QCBatch, QCInterviewReview, QCItem
@@ -98,11 +99,15 @@ def create_extraction_batch(
                 f"Colonne ouverte invalide ou non autorisée : {sel.table_name}.{sel.column_name}"
             )
         selected_pairs.add((meta.table_name, meta.column_name))
+        label = sel.question_label or meta.question_label
+        # Keep the contact-sheet marker server-side so these columns are never sent to the LLM
+        if meta.is_list_field and not is_fiche_label(label):
+            label = f"{FICHE_LABEL_PREFIX} {label}"
         selections.append(
             OpenQuestionSelection(
                 table_name=meta.table_name,
                 column_name=meta.column_name,
-                question_label=sel.question_label or meta.question_label,
+                question_label=label,
                 max_length=meta.max_length,
                 is_loop=meta.is_loop,
                 loop_column=meta.loop_column,
