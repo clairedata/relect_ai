@@ -8,6 +8,7 @@ import type {
   OpenQuestion,
   PushResult,
   QCItem,
+  RefreshConflictsResult,
   RollbackResult,
   Survey,
   VersionHistoryEntry,
@@ -194,6 +195,12 @@ export const qcApi = {
 
   pushBatch: (user: string, batchId: number, itemIds?: number[]) =>
     apiFetch<PushResult>(`/api/batches/${batchId}/push`, user, {
+      method: "POST",
+      body: JSON.stringify({ item_ids: itemIds ?? null }),
+    }),
+
+  refreshConflicts: (user: string, batchId: number, itemIds?: number[]) =>
+    apiFetch<RefreshConflictsResult>(`/api/batches/${batchId}/refresh-conflicts`, user, {
       method: "POST",
       body: JSON.stringify({ item_ids: itemIds ?? null }),
     }),

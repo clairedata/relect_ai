@@ -12,6 +12,41 @@ from app.schemas.qc import BulkDecideIn, ClaimItemsIn, ItemDecisionIn
 
 logger = get_logger(__name__)
 
+# AI statuses that require a human decision
+ACTIONABLE_AI_STATUSES: tuple[str, ...] = ("SEMANTIC_ANOMALY", "ORTHO_FIX", "AI_ERROR")
+# Review statuses that can no longer be decided from the review screen
+_LOCKED_REVIEW_STATUSES: frozenset[str] = frozenset({"PUSHED", "CONFLICT"})
+
+
+class DecisionNotAllowedError(Exception):
+    """Item is in a state where a new review decision would corrupt data (PUSHED / CONFLICT)."""
+
+
+class TextTooLongError(ValueError):
+    """Chosen text exceeds the Askia column capacity: refuse instead of truncating silently."""
+
+
+def _ensure_fits(text: str, max_length: int, item_id: int) -> str:
+    safe_text, truncated = enforce_truncation_guard(text, max_length)
+    if truncated:
+        raise TextTooLongError(
+            f"Le texte de l'item #{item_id} fait {len(text)} caractères alors que la colonne Askia "
+            f"en accepte {max_length} au maximum. Raccourcissez-le avant de valider."
+        )
+    return safe_text
+
+
+def _ensure_decidable(item: QCItem) -> None:
+    if item.review_status == "PUSHED":
+        raise DecisionNotAllowedError(
+            f"L'item #{item.item_id} a déjà été écrit dans Askia : utilisez l'historique "
+            "(rollback) pour le modifier."
+        )
+    if item.review_status == "CONFLICT":
+        raise DecisionNotAllowedError(
+            f"L'item #{item.item_id} est en conflit : rafraîchissez d'abord sa valeur depuis Askia."
+        )
+
 
 def claim_review_items(
     session: Session,
@@ -25,23 +60,26 @@ def claim_review_items(
     lock_until = now + timedelta(minutes=lock_ttl_minutes)
 
     status_filter = (
-        ("SEMANTIC_ANOMALY", "ORTHO_FIX")
+        ACTIONABLE_AI_STATUSES
         if claim_in.ai_status == "ALL_ACTIONABLE"
         else (claim_in.ai_status,)
     )
+    claimable = and_(
+        QCItem.batch_id == batch_id,
+        QCItem.review_status == "UNREVIEWED",
+        QCItem.ai_status.in_(status_filter),
+        or_(
+            QCItem.locked_by.is_(None),
+            QCItem.locked_by == username,
+            QCItem.locked_until.is_(None),
+            QCItem.locked_until < now,
+        ),
+    )
 
-    candidates = (
-        session.query(QCItem)
-        .filter(
-            QCItem.batch_id == batch_id,
-            QCItem.review_status == "UNREVIEWED",
-            QCItem.ai_status.in_(status_filter),
-            or_(
-                QCItem.locked_by.is_(None),
-                QCItem.locked_by == username,
-                QCItem.locked_until < now,
-            ),
-        )
+    candidate_ids = [
+        row[0]
+        for row in session.query(QCItem.item_id)
+        .filter(claimable)
         .order_by(
             # Prioritize semantic anomalies first, then ortho fixes
             QCItem.ai_status.desc(),
@@ -49,13 +87,28 @@ def claim_review_items(
         )
         .limit(claim_in.limit)
         .all()
+    ]
+
+    # Atomic claim: the conditional UPDATE re-checks the lock condition row by row, so two
+    # reviewers claiming at the same time can never both obtain the same item.
+    if candidate_ids:
+        session.query(QCItem).filter(QCItem.item_id.in_(candidate_ids), claimable).update(
+            {"locked_by": username, "locked_until": lock_until}, synchronize_session=False
+        )
+    session.commit()
+
+    candidates = (
+        session.query(QCItem)
+        .filter(
+            QCItem.item_id.in_(candidate_ids),
+            QCItem.locked_by == username,
+        )
+        .order_by(QCItem.ai_status.desc(), QCItem.item_id.asc())
+        .all()
+        if candidate_ids
+        else []
     )
 
-    for item in candidates:
-        item.locked_by = username
-        item.locked_until = lock_until
-
-    session.commit()
     logger.info(
         "review_items_claimed",
         batch_id=batch_id,
@@ -106,14 +159,15 @@ def decide_item(
             f"Cet item est actuellement verrouillé par {item.locked_by} jusqu'à {item.locked_until.isoformat()}Z"
         )
 
+    _ensure_decidable(item)
+
     if payload.decision == "APPROVED":
         chosen_text = (
             payload.final_text
             if payload.final_text is not None
             else (item.ai_proposed_text if item.ai_proposed_text is not None else item.raw_text)
         )
-        safe_text, _ = enforce_truncation_guard(chosen_text, item.max_length)
-        item.human_final_text = safe_text
+        item.human_final_text = _ensure_fits(chosen_text, item.max_length, item.item_id)
         item.review_status = "APPROVED"
     else:
         item.human_final_text = item.raw_text
@@ -160,22 +214,28 @@ def bulk_decide_items(
                 f"L'item #{item.item_id} est verrouillé par {item.locked_by}."
             )
 
+    # Already-written or conflicting items are left untouched (they need rollback / refresh)
+    skipped = [it.item_id for it in items if it.review_status in _LOCKED_REVIEW_STATUSES]
+    items = [it for it in items if it.review_status not in _LOCKED_REVIEW_STATUSES]
+
+    # Validate every text first so a single too-long text never leaves a half-applied decision
+    planned: dict[int, str] = {}
+    for item in items:
+        if payload.mode == "custom_text":
+            chosen = payload.custom_text if payload.custom_text is not None else item.raw_text
+        elif payload.mode == "use_ai_proposal":
+            chosen = item.ai_proposed_text if item.ai_proposed_text is not None else item.raw_text
+        else:
+            continue
+        planned[item.item_id] = _ensure_fits(chosen, item.max_length, item.item_id)
+
     updated: list[QCItem] = []
     for item in items:
         if payload.mode == "reject":
             item.human_final_text = item.raw_text
             item.review_status = "REJECTED"
-        elif payload.mode == "custom_text":
-            chosen = payload.custom_text if payload.custom_text is not None else item.raw_text
-            safe_text, _ = enforce_truncation_guard(chosen, item.max_length)
-            item.human_final_text = safe_text
-            item.review_status = "APPROVED"
         else:
-            chosen = (
-                item.ai_proposed_text if item.ai_proposed_text is not None else item.raw_text
-            )
-            safe_text, _ = enforce_truncation_guard(chosen, item.max_length)
-            item.human_final_text = safe_text
+            item.human_final_text = planned[item.item_id]
             item.review_status = "APPROVED"
 
         item.reviewed_by = username
@@ -191,6 +251,7 @@ def bulk_decide_items(
         username=username,
         mode=payload.mode,
         updated_count=len(updated),
+        skipped_locked_status=skipped,
     )
     return updated
 
@@ -201,7 +262,7 @@ def maybe_mark_batch_completed(session: Session, batch_id: int) -> None:
         session.query(QCItem)
         .filter(
             QCItem.batch_id == batch_id,
-            QCItem.ai_status.in_(("ORTHO_FIX", "SEMANTIC_ANOMALY")),
+            QCItem.ai_status.in_(ACTIONABLE_AI_STATUSES),
             QCItem.review_status.in_(("UNREVIEWED", "APPROVED", "CONFLICT")),
         )
         .count()

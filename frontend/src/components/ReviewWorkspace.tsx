@@ -31,7 +31,11 @@ function isFlaggedByAI(it: QCItem): boolean {
   const rawTrimmed = it.raw_text.trim();
   const reasonLow = (it.ai_reason ?? "").toLowerCase();
 
-  if (it.ai_status === "SEMANTIC_ANOMALY") {
+  if (
+    it.ai_status === "SEMANTIC_ANOMALY" ||
+    it.ai_status === "AI_ERROR" ||
+    it.review_status === "CONFLICT"
+  ) {
     return true;
   }
   if (effectiveText !== rawTrimmed) {
@@ -517,6 +521,28 @@ export function ReviewWorkspace({
     [batch, busy, onRefreshBatch, username]
   );
 
+  const handleRefreshConflicts = async () => {
+    if (!batch) return;
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await qcApi.refreshConflicts(username, batch.batch_id);
+      await loadMatrix(true);
+      await onRefreshBatch(batch.batch_id);
+      setBanner({
+        type: res.unavailable_item_ids.length ? "info" : "success",
+        message: res.message,
+      });
+    } catch (err) {
+      setBanner({
+        type: "error",
+        message: err instanceof Error ? err.message : "Erreur lors du rafraîchissement des conflits",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handlePushToAskia = async () => {
     if (!batch) return;
     setBusy(true);
@@ -592,6 +618,7 @@ export function ReviewWorkspace({
   const filteredPercent =
     allItems.length > 0 ? Math.round((totalFilteredItemCount / allItems.length) * 100) : 0;
   const approvedCount = allItems.filter((i) => i.review_status === "APPROVED").length;
+  const conflictCount = allItems.filter((i) => i.review_status === "CONFLICT").length;
 
   const activeInterviewLabel = useMemo(
     () => (activeInterviewRow ? getInterviewLabel(activeInterviewRow) : null),
@@ -701,6 +728,19 @@ export function ReviewWorkspace({
                     {batchStatus === "ANALYZING_AI"
                       ? "Analyse IA en cours..."
                       : "Relancer l'analyse IA"}
+                  </button>
+                )}
+
+                {!isDemoMode && conflictCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy || batchStatus === "ANALYZING_AI"}
+                    onClick={() => void handleRefreshConflicts()}
+                    title="Relit la valeur actuelle dans Askia pour chaque conflit et relance l'analyse IA"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/60 bg-rose-500/15 px-3 py-1.5 text-[11px] font-bold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-40"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Rafraîchir les conflits depuis Askia ({conflictCount})
                   </button>
                 )}
 
@@ -976,6 +1016,15 @@ export function ReviewWorkspace({
                                     ) : it.ai_status === "PENDING" ? (
                                       <span className="text-amber-800">
                                         ⏳ Analyse IA en attente
+                                      </span>
+                                    ) : it.review_status === "CONFLICT" ? (
+                                      <span className="text-rose-900">
+                                        ⛔ Conflit : valeur modifiée dans Askia depuis
+                                        l&apos;extraction — rafraîchir avant de valider
+                                      </span>
+                                    ) : it.ai_status === "AI_ERROR" ? (
+                                      <span className="text-amber-900">
+                                        ⚠ Erreur IA : {it.ai_reason || "analyse indisponible"}
                                       </span>
                                     ) : it.ai_status === "SEMANTIC_ANOMALY" ? (
                                       <span className="text-rose-800">

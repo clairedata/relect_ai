@@ -444,6 +444,9 @@ export function BatchLauncher({
             {/* Detailed pill breakdown */}
             <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
               <StatPill label="Anomalies" value={currentBatch.stats.semantic_anomaly} tone="orange" />
+              {(currentBatch.stats.ai_error ?? 0) > 0 && (
+                <StatPill label="Erreurs IA" value={currentBatch.stats.ai_error ?? 0} tone="orange" />
+              )}
               <StatPill label="Ortho Fix" value={currentBatch.stats.ortho_fix} tone="indigo" />
               <StatPill label="Propres" value={currentBatch.stats.clean} tone="emerald" />
               <StatPill label="Validés" value={currentBatch.stats.approved} tone="white" />

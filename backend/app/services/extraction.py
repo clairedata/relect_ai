@@ -51,6 +51,7 @@ def compute_batch_stats(session: Session, batch_id: int) -> BatchStatsOut:
         clean=ai_counts.get("CLEAN", 0),
         ortho_fix=ai_counts.get("ORTHO_FIX", 0),
         semantic_anomaly=ai_counts.get("SEMANTIC_ANOMALY", 0),
+        ai_error=ai_counts.get("AI_ERROR", 0),
         skipped=ai_counts.get("SKIPPED", 0),
         unreviewed=review_counts.get("UNREVIEWED", 0),
         approved=review_counts.get("APPROVED", 0),

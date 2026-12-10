@@ -55,6 +55,7 @@ class BatchStatsOut(BaseModel):
     clean: int = 0
     ortho_fix: int = 0
     semantic_anomaly: int = 0
+    ai_error: int = 0
     skipped: int = 0
     unreviewed: int = 0
     approved: int = 0
@@ -139,6 +140,16 @@ class AICommandOut(BaseModel):
 
 class PushRequestIn(BaseModel):
     item_ids: list[int] | None = None
+
+
+class RefreshConflictsIn(BaseModel):
+    item_ids: list[int] | None = None
+
+
+class RefreshConflictsOut(BaseModel):
+    refreshed_count: int
+    unavailable_item_ids: list[int] = Field(default_factory=list)
+    message: str
 
 
 class PushResultOut(BaseModel):

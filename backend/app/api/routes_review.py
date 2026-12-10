@@ -5,9 +5,11 @@ import re
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.ai.pipeline import _run_with_retry
+from app.ai.privacy import is_fiche_label
 from app.ai.providers import LLMProvider, LLMProviderError
 from app.api.deps import (
     get_askia_gateway,
@@ -15,10 +17,12 @@ from app.api.deps import (
     get_llm_provider,
     get_staging_session,
 )
+from app.api.routes_batches import schedule_ai_pipeline
 from app.core.config import get_settings
+from app.core.logging import get_logger
 from app.core.security import enforce_truncation_guard
 from app.db.askia_gateway import AskiaGateway
-from app.db.models import QCBatch, QCInterviewReview, QCItem
+from app.db.models import QCBatch, QCInterviewReview, QCItem, utc_now
 from app.db.qex_parser import is_seed_question_name
 from app.schemas.qc import (
     AICommandIn,
@@ -34,10 +38,21 @@ from app.schemas.qc import (
     PushRequestIn,
     PushResultOut,
     QCItemOut,
+    RefreshConflictsIn,
+    RefreshConflictsOut,
 )
+from app.services.conflicts import refresh_conflict_items
 from app.services.push import push_approved_to_askia
-from app.services.review import bulk_decide_items, claim_review_items, decide_item, release_locks
+from app.services.review import (
+    DecisionNotAllowedError,
+    TextTooLongError,
+    bulk_decide_items,
+    claim_review_items,
+    decide_item,
+    release_locks,
+)
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/api", tags=["review"])
 _BATCH_SEED_CACHE: dict[int, dict[int, str]] = {}
 
@@ -250,6 +265,10 @@ def submit_item_decision(
 ) -> QCItemOut:
     try:
         item = decide_item(session, item_id, username, payload)
+    except TextTooLongError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except DecisionNotAllowedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -269,6 +288,8 @@ def submit_bulk_decision(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lot introuvable")
     try:
         items = bulk_decide_items(session, batch_id, username, payload)
+    except TextTooLongError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -282,14 +303,25 @@ async def run_global_ai_command(
     payload: AICommandIn,
     session: Session = Depends(get_staging_session),
     provider: LLMProvider = Depends(get_llm_provider),
+    username: str = Depends(get_current_user),
 ) -> AICommandOut:
     batch = session.get(QCBatch, batch_id)
     if batch is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lot introuvable")
 
+    # Only items still awaiting review: never touch human decisions (APPROVED/REJECTED),
+    # data already written to Askia (PUSHED) or conflicts awaiting resolution.
+    now = utc_now()
     query = session.query(QCItem).filter(
         QCItem.batch_id == batch_id,
-        QCItem.ai_status != "SKIPPED",
+        QCItem.ai_status.notin_(("SKIPPED", "PENDING")),
+        QCItem.review_status == "UNREVIEWED",
+        or_(
+            QCItem.locked_by.is_(None),
+            QCItem.locked_by == username,
+            QCItem.locked_until.is_(None),
+            QCItem.locked_until < now,
+        ),
     )
     if payload.target_scope == "QUESTION" and payload.target_column_key:
         parts = payload.target_column_key.split("::", 1)
@@ -301,12 +333,19 @@ async def run_global_ai_command(
     elif payload.target_scope == "INTERVIEW" and payload.target_interview_id is not None:
         query = query.filter(QCItem.interview_id == payload.target_interview_id)
 
-    candidates = [it for it in query.order_by(QCItem.item_id.asc()).all() if not _is_seed_item(it)]
+    candidates = [
+        it
+        for it in query.order_by(QCItem.item_id.asc()).all()
+        if not _is_seed_item(it) and not is_fiche_label(it.question_label)
+    ]
     if not candidates:
         return AICommandOut(
             updated_count=0,
             items=[],
-            message="Aucun verbatim correspondant à cette cible.",
+            message=(
+                "Aucun verbatim non relu et non verrouillé par un autre relecteur "
+                "ne correspond à cette cible."
+            ),
         )
 
     item_map = {it.item_id: it for it in candidates}
@@ -379,6 +418,14 @@ async def run_global_ai_command(
                 updated_items.append(target)
 
     session.commit()
+    logger.info(
+        "global_ai_command_applied",
+        batch_id=batch_id,
+        username=username,
+        target_scope=payload.target_scope,
+        instruction=payload.instruction[:200],
+        updated_count=len(updated_items),
+    )
     return AICommandOut(
         updated_count=len(updated_items),
         items=[_item_to_out(it) for it in updated_items],
@@ -409,4 +456,29 @@ def push_batch_validations(
         username=username,
         item_ids=payload.item_ids if payload else None,
     )
+    return result
+
+
+@router.post("/batches/{batch_id}/refresh-conflicts", response_model=RefreshConflictsOut)
+def refresh_batch_conflicts(
+    batch_id: int,
+    payload: RefreshConflictsIn | None = None,
+    session: Session = Depends(get_staging_session),
+    gateway: AskiaGateway = Depends(get_askia_gateway),
+    provider: LLMProvider = Depends(get_llm_provider),
+    username: str = Depends(get_current_user),
+) -> RefreshConflictsOut:
+    """Reload CONFLICT items from Askia, then re-run the AI analysis on them in background."""
+    try:
+        result = refresh_conflict_items(
+            session, gateway, batch_id, username, payload.item_ids if payload else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    if result.refreshed_count:
+        batch = session.get(QCBatch, batch_id)
+        assert batch is not None
+        batch.status = "ANALYZING_AI"
+        session.commit()
+        schedule_ai_pipeline(batch_id, provider)
     return result

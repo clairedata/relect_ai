@@ -225,10 +225,13 @@ async def _run_batch_ai_pipeline_impl(
             rep_id = rep_id_by_item_id.get(db_item.item_id, db_item.item_id)
             analysis = merged_results.get(rep_id)
             if analysis is None:
-                db_item.ai_status = "SEMANTIC_ANOMALY"
-                db_item.ai_proposed_text = db_item.raw_text
-                db_item.ai_reason = "Analyse IA indisponible pour cet item (à relire manuellement)"
-                db_item.ai_confidence = 0.0
+                # Distinct status: an API failure must not be mistaken for a semantic anomaly
+                db_item.ai_status = "AI_ERROR"
+                db_item.ai_proposed_text = None
+                db_item.ai_reason = (
+                    "Analyse IA indisponible (erreur API) : relancez l'analyse ou relisez manuellement"
+                )
+                db_item.ai_confidence = None
                 continue
 
             db_item.ai_status = analysis.status

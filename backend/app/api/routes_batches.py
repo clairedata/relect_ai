@@ -29,7 +29,7 @@ router = APIRouter(prefix="/api/batches", tags=["batches"])
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
-def _schedule_ai_pipeline(
+def schedule_ai_pipeline(
     batch_id: int,
     provider: LLMProvider,
     use_hash_cache: bool = True,
@@ -88,7 +88,7 @@ async def create_batch(
         batch = session.get(QCBatch, batch.batch_id)
         assert batch is not None
     else:
-        _schedule_ai_pipeline(batch.batch_id, provider, custom_prompt=payload.custom_prompt)
+        schedule_ai_pipeline(batch.batch_id, provider, custom_prompt=payload.custom_prompt)
 
     return batch_to_out(session, batch)
 
@@ -139,8 +139,22 @@ async def reanalyze_batch(
             it.human_final_text = None
             it.review_status = "UNREVIEWED"
         session.commit()
-    elif not sync:
-        batch.status = "ANALYZING_AI"
+    else:
+        # Incremental re-run: retry only the items whose AI call failed
+        (
+            session.query(QCItem)
+            .filter(
+                QCItem.batch_id == batch_id,
+                QCItem.ai_status == "AI_ERROR",
+                QCItem.review_status == "UNREVIEWED",
+            )
+            .update(
+                {"ai_status": "PENDING", "ai_reason": None, "ai_confidence": None},
+                synchronize_session=False,
+            )
+        )
+        if not sync:
+            batch.status = "ANALYZING_AI"
         session.commit()
 
     if sync:
@@ -157,7 +171,7 @@ async def reanalyze_batch(
         batch = session.get(QCBatch, batch_id)
         assert batch is not None
     else:
-        _schedule_ai_pipeline(
+        schedule_ai_pipeline(
             batch.batch_id,
             provider,
             use_hash_cache=not force,

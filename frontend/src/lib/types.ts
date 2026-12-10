@@ -35,6 +35,7 @@ export interface BatchStats {
   clean: number;
   ortho_fix: number;
   semantic_anomaly: number;
+  ai_error?: number;
   skipped: number;
   unreviewed: number;
   approved: number;
@@ -65,7 +66,7 @@ export interface QCItem {
   question_label: string;
   max_length: number;
   raw_text: string;
-  ai_status: "PENDING" | "CLEAN" | "ORTHO_FIX" | "SEMANTIC_ANOMALY" | "SKIPPED";
+  ai_status: "PENDING" | "CLEAN" | "ORTHO_FIX" | "SEMANTIC_ANOMALY" | "AI_ERROR" | "SKIPPED";
   ai_proposed_text: string | null;
   ai_reason: string | null;
   ai_confidence: number | null;
@@ -81,6 +82,12 @@ export interface ClaimResult {
   claimed_count: number;
   locked_until: string | null;
   items: QCItem[];
+}
+
+export interface RefreshConflictsResult {
+  refreshed_count: number;
+  unavailable_item_ids: number[];
+  message: string;
 }
 
 export interface PushResult {
