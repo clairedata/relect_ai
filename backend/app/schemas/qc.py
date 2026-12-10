@@ -27,6 +27,9 @@ class OpenQuestionOut(BaseModel):
     is_autre_precisez: bool = False
     is_list_field: bool = False
     response_count: int = 0
+    is_precoded: bool = False
+    precoded_with: str = ""
+    precoded_options: list[str] = Field(default_factory=list)
 
 
 class QuestionSelectionIn(BaseModel):
@@ -97,6 +100,7 @@ class QCItemOut(BaseModel):
     locked_until: datetime | None
     reviewed_by: str | None
     reviewed_at: datetime | None
+    precoded_codes: str | None = None
 
 
 class ClaimItemsIn(BaseModel):

@@ -1,6 +1,7 @@
 """Asynchronous AI batching pipeline (cell-level + global interview coherence)."""
 
 import asyncio
+import json
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
@@ -155,6 +156,30 @@ def recover_interrupted_batches(session_factory: sessionmaker[Session]) -> list[
     return stuck_ids
 
 
+def _load_precoded_options(batch: QCBatch) -> dict[str, list[str]]:
+    if not batch.precoded_options:
+        return {}
+    try:
+        data = json.loads(batch.precoded_options)
+    except ValueError:
+        return {}
+    return {str(k): [str(v) for v in vals] for k, vals in data.items() if isinstance(vals, list)}
+
+
+def _norm_caption(value: str) -> str:
+    return " ".join(value.replace("\u2019", "'").split()).casefold().strip(" .;")
+
+
+def _is_modality_caption(proposed: str | None, options: list[str], coded: str) -> bool:
+    if not proposed:
+        return False
+    target = _norm_caption(proposed)
+    captions = {_norm_caption(o) for o in options}
+    captions.update(_norm_caption(c) for c in coded.split(";"))
+    captions.add(_norm_caption(coded))
+    return target in captions
+
+
 async def _run_batch_ai_pipeline_impl(
     batch_id: int,
     session_factory: sessionmaker[Session],
@@ -193,12 +218,20 @@ async def _run_batch_ai_pipeline_impl(
 
         session.commit()
 
+        precoded_options = _load_precoded_options(batch)
+
         # Deduplicate identical raw_text within the same question so OpenAI only analyzes each unique wording once
         grouped: dict[tuple[str, str, str], list[VerbatimPromptItem]] = defaultdict(list)
-        seen_text_rep: dict[tuple[str, str, str], int] = {}
+        seen_text_rep: dict[tuple[str, str, str, str | None], int] = {}
         rep_id_by_item_id: dict[int, int] = {}
         for item in non_seed_remaining:
-            dedup_key = (item.target_table, item.question_shortcut, item.raw_text)
+            # Same wording with a different coding must be checked separately
+            dedup_key = (
+                item.target_table,
+                item.question_shortcut,
+                item.raw_text,
+                item.precoded_codes,
+            )
             rep_id = seen_text_rep.get(dedup_key)
             if rep_id is None:
                 seen_text_rep[dedup_key] = item.item_id
@@ -209,6 +242,12 @@ async def _run_batch_ai_pipeline_impl(
                         item_id=item.item_id,
                         raw_text=item.raw_text,
                         max_length=item.max_length,
+                        coded_answer=item.precoded_codes,
+                        precoded_options=tuple(
+                            precoded_options.get(item.question_shortcut, ())
+                        )
+                        if item.precoded_codes is not None
+                        else (),
                     )
                 )
             else:
@@ -266,6 +305,7 @@ async def _run_batch_ai_pipeline_impl(
         if batch is None:
             raise ValueError(f"Batch {batch_id} disappeared")
         survey_id = batch.survey_id
+        options_by_question = _load_precoded_options(batch)
 
         pending_db_items = (
             session.query(QCItem)
@@ -288,6 +328,17 @@ async def _run_batch_ai_pipeline_impl(
             db_item.ai_status = analysis.status
             db_item.ai_reason = (analysis.reason or "")[:500]
             db_item.ai_confidence = analysis.confidence
+
+            # Precoded answer: the verbatim must never be replaced by a modality caption
+            if db_item.precoded_codes is not None and _is_modality_caption(
+                analysis.proposed_text,
+                options_by_question.get(db_item.question_shortcut, []),
+                db_item.precoded_codes,
+            ):
+                analysis.proposed_text = db_item.raw_text
+                if analysis.status == "ORTHO_FIX":
+                    analysis.status = "SEMANTIC_ANOMALY"
+                    db_item.ai_status = "SEMANTIC_ANOMALY"
 
             if analysis.status == "ORTHO_FIX":
                 candidate = analysis.proposed_text or db_item.raw_text
@@ -333,7 +384,7 @@ async def _run_batch_ai_pipeline_impl(
             ):
                 continue
             q_name = it.question_label.split(" — ")[0] if it.question_label else it.question_shortcut
-            for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] "):
+            for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] ", "[Précodée] "):
                 if q_name.startswith(prefix):
                     q_name = q_name[len(prefix) :]
             q_name = q_name.strip()
@@ -343,6 +394,7 @@ async def _run_batch_ai_pipeline_impl(
                     question=q_name,
                     text=effective_text,
                     ai_status=it.ai_status,
+                    coded_answer=it.precoded_codes,
                 )
             )
         interview_prompts = [
@@ -402,7 +454,7 @@ async def _run_batch_ai_pipeline_impl(
             .all()
         ):
             q_name = it.question_label.split(" — ")[0] if it.question_label else it.question_shortcut
-            for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] "):
+            for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] ", "[Précodée] "):
                 if q_name.startswith(prefix):
                     q_name = q_name[len(prefix) :]
             items_by_iv_q[(it.interview_id, q_name.strip().lower())] = it
@@ -440,7 +492,17 @@ async def _run_batch_ai_pipeline_impl(
                         safe_fix, _ = enforce_truncation_guard(
                             fix.proposed_text, target_item.max_length
                         )
-                        if safe_fix != target_item.raw_text:
+                        if target_item.precoded_codes is not None:
+                            # Precoded answer: keep the cell analysis made against its coding,
+                            # only add the cross-question remark
+                            note = f"[Cohérence globale] {fix.reason or 'à vérifier'}"
+                            target_item.ai_status = "SEMANTIC_ANOMALY"
+                            if target_item.ai_proposed_text is None:
+                                target_item.ai_proposed_text = target_item.raw_text
+                            target_item.ai_reason = " ".join(
+                                part for part in (target_item.ai_reason, note) if part
+                            )[:500]
+                        elif safe_fix != target_item.raw_text:
                             target_item.ai_status = "SEMANTIC_ANOMALY"
                             target_item.ai_proposed_text = safe_fix
                             target_item.ai_reason = (

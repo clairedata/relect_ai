@@ -1,6 +1,6 @@
 """Gateways for reading [CCA]/[Surveys] and executing safe transactional updates."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from sqlalchemy import Engine, bindparam, text
@@ -12,10 +12,18 @@ from app.core.security import (
     enforce_truncation_guard,
     validate_sql_identifier,
 )
-from app.db.qex_parser import is_autre_precisez_name, is_seed_question_name, parse_qex_questions
+from app.db.qex_parser import (
+    find_precoded_pairs,
+    is_autre_precisez_name,
+    is_seed_question_name,
+    parse_qex_modalities,
+    parse_qex_questions,
+)
 from app.db.sandbox_seed import ensure_sandbox_askia_seeded
 
 logger = get_logger(__name__)
+
+PRECODED_LABEL_PREFIX = "[Précodée]"
 
 _LOOP_COL_CANDIDATES = ("Iteration", "LoopIteration", "Iter", "IterationID", "LoopIndex")
 
@@ -84,6 +92,11 @@ class OpenQuestionInfo:
     is_autre_precisez: bool = False
     is_list_field: bool = False
     response_count: int = 0
+    # Precoded question: this open text is coded right after into a closed question
+    is_precoded: bool = False
+    precoded_with: str = ""
+    precoded_closed_column: str | None = None
+    precoded_options: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -94,6 +107,7 @@ class OpenQuestionSelection:
     max_length: int = 0
     is_loop: bool = False
     loop_column: str | None = None
+    precoded_closed_column: str | None = None
 
 
 @dataclass(slots=True)
@@ -107,6 +121,7 @@ class ExtractedVerbatim:
     max_length: int
     raw_text: str
     raw_hash: bytes
+    precoded_codes: str | None = None
 
 
 def table_belongs_to_survey(table_name: str, survey_id: int) -> bool:
@@ -250,6 +265,25 @@ class SqlServerAskiaGateway:
             and col_or_qid[4:].isdigit()
         )
 
+    def _load_qex_blob(self, cca_conn, survey_id: int) -> bytes | None:
+        cols = set(
+            cca_conn.execute(
+                text(
+                    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                    "WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'Surveys'"
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if "ZippedQexFile" not in cols:
+            return None
+        blob = cca_conn.execute(
+            text("SELECT ZippedQexFile FROM dbo.Surveys WHERE SurveyID = :sid"),
+            {"sid": survey_id},
+        ).scalar_one_or_none()
+        return bytes(blob) if blob else None
+
     def _list_eav_open_questions(
         self,
         survey_id: int,
@@ -260,21 +294,7 @@ class SqlServerAskiaGateway:
         qex_blob = None
         list_field_names: set[str] = set()
         with self.cca_engine.connect() as cca_conn:
-            cols = set(
-                cca_conn.execute(
-                    text(
-                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
-                        "WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'Surveys'"
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            if "ZippedQexFile" in cols:
-                qex_blob = cca_conn.execute(
-                    text("SELECT ZippedQexFile FROM dbo.Surveys WHERE SurveyID = :sid"),
-                    {"sid": survey_id},
-                ).scalar_one_or_none()
+            qex_blob = self._load_qex_blob(cca_conn, survey_id)
             try:
                 lf_rows = cca_conn.execute(
                     text("SELECT DISTINCT FieldName FROM dbo.ListsFields")
@@ -283,7 +303,9 @@ class SqlServerAskiaGateway:
             except Exception:
                 list_field_names = set()
 
-        qdict = parse_qex_questions(bytes(qex_blob)) if qex_blob else {}
+        qdict = parse_qex_questions(qex_blob) if qex_blob else {}
+        precoded_pairs = find_precoded_pairs(qdict)
+        modalities = parse_qex_modalities(qex_blob, qdict) if precoded_pairs and qex_blob else None
 
         with self.surveys_engine.connect() as conn:
             rows = conn.execute(
@@ -322,7 +344,15 @@ class SqlServerAskiaGateway:
                 and not is_autre_precisez
                 and meta.shortcut.strip().upper() in list_field_names
             )
-            if is_hidden and not is_seed and not is_autre_precisez and not include_hidden:
+            closed_qid = precoded_pairs.get(qid)
+            is_precoded = closed_qid is not None and not is_seed and not is_list_field
+            if (
+                is_hidden
+                and not is_seed
+                and not is_autre_precisez
+                and not is_precoded
+                and not include_hidden
+            ):
                 continue
 
             if meta:
@@ -332,7 +362,9 @@ class SqlServerAskiaGateway:
                     if meta.label == meta.shortcut
                     else f"{meta.shortcut} — {meta.label}"
                 )
-                if is_seed and is_hidden:
+                if is_precoded:
+                    base_label = f"{PRECODED_LABEL_PREFIX} {base_label}"
+                elif is_seed and is_hidden:
                     base_label = f"[SEED] {base_label}"
                 elif is_autre_precisez and is_hidden:
                     base_label = f"[Autres_précisez] {base_label}"
@@ -361,9 +393,54 @@ class SqlServerAskiaGateway:
                     is_autre_precisez=is_autre_precisez,
                     is_list_field=is_list_field,
                     response_count=nb_rep,
+                    is_precoded=is_precoded,
+                    precoded_with=(qdict[closed_qid].shortcut if is_precoded else ""),
+                    precoded_closed_column=(f"QID_{closed_qid}" if is_precoded else None),
+                    precoded_options=(
+                        [
+                            modalities.captions[rid]
+                            for rid in modalities.by_question.get(closed_qid, [])
+                        ]
+                        if is_precoded and modalities
+                        else []
+                    ),
                 )
             )
         return results
+
+    def _closed_codes_by_interview(
+        self, conn, survey_id: int, tbl: str, interview_tbl: str, closed_column: str
+    ) -> dict[int, str]:
+        """Captions coded by the interviewer in the closed half of a precoded question."""
+        closed_qid = int(closed_column[4:])
+        with self.cca_engine.connect() as cca_conn:
+            blob = self._load_qex_blob(cca_conn, survey_id)
+        captions = parse_qex_modalities(blob).captions if blob else {}
+        rows = conn.execute(
+            text(
+                f"""
+                SELECT d.InterviewID, d.ClosedData
+                FROM [dbo].[{tbl}] d WITH (NOLOCK)
+                INNER JOIN [dbo].[{interview_tbl}] i WITH (NOLOCK)
+                    ON i.InterviewID = d.InterviewID
+                WHERE i.Completed = 1
+                  AND d.QuestionID = :qid
+                  AND d.ClosedData IS NOT NULL
+                ORDER BY d.InterviewID, d.DataOrder
+                """
+            ),
+            {"qid": closed_qid},
+        ).mappings().all()
+        coded: dict[int, list[str]] = {}
+        for row in rows:
+            code = int(row["ClosedData"])
+            if code < 0:
+                continue
+            caption = captions.get(code, f"modalité n°{code}")
+            values = coded.setdefault(int(row["InterviewID"]), [])
+            if caption not in values:
+                values.append(caption)
+        return {iid: " ; ".join(values) for iid, values in coded.items()}
 
     def list_open_questions(
         self, survey_id: int, include_hidden: bool = True
@@ -506,6 +583,13 @@ class SqlServerAskiaGateway:
                         """
                     )
                     rows = conn.execute(sql, {"qid": qid}).mappings().all()
+                    coded: dict[int, str] = {}
+                    if q.precoded_closed_column and self._is_eav_table(
+                        tbl, q.precoded_closed_column
+                    ):
+                        coded = self._closed_codes_by_interview(
+                            conn, survey_id, tbl, interview_tbl, q.precoded_closed_column
+                        )
                     for row in rows:
                         raw_text = str(row["raw_val"] or "")
                         extracted.append(
@@ -519,6 +603,11 @@ class SqlServerAskiaGateway:
                                 max_length=0,
                                 raw_text=raw_text,
                                 raw_hash=compute_askia_text_hash(raw_text),
+                                precoded_codes=(
+                                    coded.get(int(row["InterviewID"]), "(aucune modalité codée)")
+                                    if q.precoded_closed_column
+                                    else None
+                                ),
                             )
                         )
                     continue

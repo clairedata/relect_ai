@@ -39,6 +39,9 @@ def list_open_questions(
             is_autre_precisez=q.is_autre_precisez,
             is_list_field=q.is_list_field,
             response_count=q.response_count,
+            is_precoded=q.is_precoded,
+            precoded_with=q.precoded_with,
+            precoded_options=q.precoded_options,
         )
         for q in gateway.list_open_questions(survey_id, include_hidden=include_hidden)
     ]

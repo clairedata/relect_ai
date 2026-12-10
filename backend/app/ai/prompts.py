@@ -23,6 +23,10 @@ MISSION DOUBLE :
      * IMPORTANT CHAMPS STRUCTURÉS / COORDONNÉES : si la question concerne un numéro de téléphone, mobile, fax, email, code postal, SIRET/SIREN, date, identifiant, nom/prénom, ville ou adresse, un numéro ou format valide (ex. `0612345678`, `06 12 34 56 78`, `+33...`, code postal à 5 chiffres, nom propre) n'est JAMAIS du charabia : classe-le `"CLEAN"`.
      IMPORTANT : Si le sens reste compréhensible ou récupérable malgré l'anomalie sémantique, fournis IMPÉRATIVEMENT une version corrigée propre dans `proposed_text` et explique l'anomalie dans `reason`. Mettre `proposed_text: null` uniquement si le texte est totalement inexploitable.
 
+QUESTIONS PRÉCODÉES : quand le lot porte `"type_question": "précodée"`, l'enquêteur a saisi la réponse en clair (`text`) puis l'a codée dans une liste fermée. Chaque item fournit les modalités cochées (`modalites_codees`) et le lot la liste complète (`modalites_disponibles`).
+   - Vérifie que le verbatim et le codage disent la même chose. Si une modalité codée n'est pas justifiée par le verbatim, si une idée du verbatim correspond à une modalité disponible non codée, ou si le codage contredit le texte : classe `"SEMANTIC_ANOMALY"` et cite dans `reason` la ou les modalités à revoir.
+   - Tu ne modifies que le texte : `proposed_text` reste le verbatim de l'enquêteur (corrigé si besoin). Ne le remplace JAMAIS par le libellé d'une modalité, même si le verbatim est incompréhensible : dans ce cas recopie le verbatim et explique le problème dans `reason`.
+
 DONNÉES MASQUÉES : les numéros de téléphone et e-mails sont remplacés par des jetons (`[TEL_1]`, `[EMAIL_1]`). Recopie-les tels quels dans `proposed_text`, sans les modifier ni les déplacer, et considère-les comme des valeurs valides.
 
 FORMAT DE SORTIE STRICT (JSON uniquement — pour les items `"CLEAN"`, omets `proposed_text` et `reason` pour aller vite) :
@@ -47,6 +51,7 @@ Analyse la cohérence GLOBALE entre les réponses d'une même interview :
 2. Incohérences factuelles ou orthographiques inter-questions (ex. nom de société/personne, ville ou code postal incohérent avec une autre réponse).
 3. Copier-coller suspect d'un même texte non-standard sur plusieurs questions différentes, ou réponses évasives/hors-sujet répétées.
 4. Erreurs sémantiques ou de saisie dans un champ `Autres_précisez` repérables grâce au contexte global des autres réponses de l'interview.
+5. Questions précodées (réponse avec `modalites_codees`) : le codage choisi doit rester cohérent avec le verbatim et avec les autres réponses.
 
 Si l'analyse globale révèle qu'une réponse spécifique doit être corrigée sémantiquement grâce au contexte d'une autre question, propose-la dans `cell_fixes` !
 
@@ -83,6 +88,9 @@ class VerbatimPromptItem:
     item_id: int
     raw_text: str
     max_length: int
+    # Precoded question: coded modalities for this answer, and the closed question's list
+    coded_answer: str | None = None
+    precoded_options: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -90,6 +98,7 @@ class InterviewAnswerEntry:
     question: str
     text: str
     ai_status: str
+    coded_answer: str | None = None
 
 
 @dataclass(slots=True)
@@ -113,10 +122,20 @@ def build_batch_user_prompt(
                 "item_id": it.item_id,
                 "max_length": it.max_length,
                 "text": it.raw_text,
+                **(
+                    {"modalites_codees": it.coded_answer}
+                    if it.coded_answer is not None
+                    else {}
+                ),
             }
             for it in items
         ],
     }
+    if any(it.coded_answer is not None for it in items):
+        payload["type_question"] = "précodée"
+        options = next((it.precoded_options for it in items if it.precoded_options), ())
+        if options:
+            payload["modalites_disponibles"] = list(options)
     prefix = ""
     if custom_prompt and custom_prompt.strip():
         cleaned = custom_prompt.strip()
@@ -145,6 +164,11 @@ def build_interview_coherence_prompt(
                         "question": ans.question,
                         "text": ans.text,
                         "cell_status": ans.ai_status,
+                        **(
+                            {"modalites_codees": ans.coded_answer}
+                            if ans.coded_answer is not None
+                            else {}
+                        ),
                     }
                     for ans in iv.answers
                 ],

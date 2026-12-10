@@ -1,5 +1,7 @@
 """Survey open-ended extraction and batch creation service."""
 
+import json
+
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
@@ -94,6 +96,7 @@ def create_extraction_batch(
     }
     selections: list[OpenQuestionSelection] = []
     selected_pairs: set[tuple[str, str]] = set()
+    precoded_options: dict[str, list[str]] = {}
     for sel in payload.questions:
         meta = available_meta.get((sel.table_name, sel.column_name))
         if meta is None:
@@ -113,8 +116,11 @@ def create_extraction_batch(
                 max_length=meta.max_length,
                 is_loop=meta.is_loop,
                 loop_column=meta.loop_column,
+                precoded_closed_column=meta.precoded_closed_column,
             )
         )
+        if meta.is_precoded:
+            precoded_options[meta.column_name] = list(meta.precoded_options)
 
     # Automatically attach SEED identifier columns as non-controlled interview metadata
     for (tbl, col), meta in available_meta.items():
@@ -138,6 +144,9 @@ def create_extraction_batch(
         created_by=username,
         assigned_to=username,
         status="EXTRACTING",
+        precoded_options=(
+            json.dumps(precoded_options, ensure_ascii=False) if precoded_options else None
+        ),
     )
     session.add(batch)
     session.flush()
@@ -158,6 +167,7 @@ def create_extraction_batch(
                 max_length=row.max_length,
                 raw_text=row.raw_text,
                 raw_hash=row.raw_hash,
+                precoded_codes=row.precoded_codes,
                 ai_status="SKIPPED" if is_seed else "PENDING",
                 ai_reason="Identifiant SEED (non contrôlé)" if is_seed else None,
                 review_status="UNREVIEWED",

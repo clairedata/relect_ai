@@ -85,7 +85,13 @@ class PrivacyGuardProvider:
             m = mask_text(it.raw_text)
             masks[it.item_id] = m
             masked_items.append(
-                VerbatimPromptItem(item_id=it.item_id, raw_text=m.text, max_length=it.max_length)
+                VerbatimPromptItem(
+                    item_id=it.item_id,
+                    raw_text=m.text,
+                    max_length=it.max_length,
+                    coded_answer=it.coded_answer,
+                    precoded_options=it.precoded_options,
+                )
             )
         kwargs = {"custom_prompt": custom_prompt} if custom_prompt else {}
         response = await self.inner.analyze_batch(
@@ -112,6 +118,7 @@ class PrivacyGuardProvider:
                     question=a.question,
                     text=mask_text(a.text, mapping).text,
                     ai_status=a.ai_status,
+                    coded_answer=a.coded_answer,
                 )
                 for a in iv.answers
             ]

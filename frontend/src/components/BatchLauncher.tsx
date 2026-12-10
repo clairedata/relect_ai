@@ -32,7 +32,7 @@ const SCOPES: { value: QuestionScope; label: string }[] = [
 
 const keyOf = (q: OpenQuestion) => `${q.table_name}::${q.column_name}`;
 const isDefaultSelected = (q: OpenQuestion) =>
-  (!q.is_hidden && !q.is_list_field) || Boolean(q.is_autre_precisez);
+  (!q.is_hidden && !q.is_list_field) || Boolean(q.is_autre_precisez) || Boolean(q.is_precoded);
 
 export function BatchLauncher({ username, onBatchCreated }: BatchLauncherProps) {
   const [surveys, setSurveys] = useState<Survey[]>([]);
@@ -107,7 +107,7 @@ export function BatchLauncher({ username, onBatchCreated }: BatchLauncherProps) 
 
   const visibleQuestions = questions.filter((q) => {
     if (scope === "entered") return isDefaultSelected(q);
-    if (scope === "with_list") return !q.is_hidden || q.is_autre_precisez;
+    if (scope === "with_list") return !q.is_hidden || q.is_autre_precisez || q.is_precoded;
     return true;
   });
 
@@ -305,7 +305,12 @@ export function BatchLauncher({ username, onBatchCreated }: BatchLauncherProps) 
                             {q.is_list_field && (
                               <Badge tone="neutral">Fiche · non analysée par l&apos;IA</Badge>
                             )}
-                            {q.is_hidden && !q.is_autre_precisez && <Badge tone="warning">Masquée</Badge>}
+                            {q.is_precoded && (
+                              <Badge tone="violet">Précodée · codée dans {q.precoded_with}</Badge>
+                            )}
+                            {q.is_hidden && !q.is_autre_precisez && !q.is_precoded && (
+                              <Badge tone="warning">Masquée</Badge>
+                            )}
                           </span>
                           <span className="mt-0.5 line-clamp-2 block text-xs text-ink-500">
                             {q.question_label}

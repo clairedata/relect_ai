@@ -80,6 +80,8 @@ class QCBatch(StagingBase):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="EXTRACTING")
     # Reviewer who has taken the batch; NULL = free (visible to every reviewer)
     assigned_to: Mapped[str | None] = mapped_column(Unicode(128), nullable=True, index=True)
+    # JSON {question column: [modality captions]} for precoded questions of this batch
+    precoded_options: Mapped[str | None] = mapped_column(UnicodeText, nullable=True)
 
     items: Mapped[list["QCItem"]] = relationship(
         "QCItem", back_populates="batch", cascade="all, delete-orphan"
@@ -112,6 +114,8 @@ class QCItem(StagingBase):
 
     raw_text: Mapped[str] = mapped_column(UnicodeText, nullable=False)
     raw_hash: Mapped[bytes] = mapped_column(LargeBinary(32), nullable=False)
+    # Precoded question: modalities the interviewer coded in the paired closed question
+    precoded_codes: Mapped[str | None] = mapped_column(UnicodeText, nullable=True)
 
     ai_status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING")
     ai_proposed_text: Mapped[str | None] = mapped_column(UnicodeText, nullable=True)

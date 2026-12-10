@@ -1184,6 +1184,11 @@ const ReviewRow = memo(function ReviewRow({
       </td>
       <td className="px-3 py-3 break-words text-ink-700">
         {changed ? <DiffViewer before={it.raw_text} after={proposal} mode="before" /> : it.raw_text}
+        {it.precoded_codes != null && (
+          <div className="mt-1.5 rounded-md bg-violet-50 px-2 py-1 text-xs text-violet-800">
+            <span className="font-medium">Codé :</span> {it.precoded_codes}
+          </div>
+        )}
       </td>
       <td className="px-3 py-3" onDoubleClick={() => editable && onStartEdit()}>
         {editing ? (

@@ -133,7 +133,10 @@ def apply_deterministic_prefilter(
             stats["skipped_empty"] += 1
             continue
 
-        if is_known_standard_code(item.raw_text):
+        # Precoded answers are always checked against their coding: no shortcut
+        precoded = item.precoded_codes is not None
+
+        if not precoded and is_known_standard_code(item.raw_text):
             item.ai_status = "CLEAN"
             item.ai_proposed_text = item.raw_text
             item.ai_reason = "Code standard CATI reconnu (pré-filtre)"
@@ -142,7 +145,7 @@ def apply_deterministic_prefilter(
             continue
 
         cached = cached_by_hash.get(item.raw_hash)
-        if cached is not None and cached.item_id != item.item_id:
+        if not precoded and cached is not None and cached.item_id != item.item_id:
             # If the cached item had a human-edited/approved fix, reuse that final text
             proposed = (
                 cached.human_final_text

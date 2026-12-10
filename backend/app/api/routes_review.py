@@ -80,6 +80,7 @@ def _item_to_out(item: QCItem) -> QCItemOut:
         locked_until=item.locked_until,
         reviewed_by=item.reviewed_by,
         reviewed_at=item.reviewed_at,
+        precoded_codes=item.precoded_codes,
     )
 
 
@@ -117,7 +118,7 @@ def _extract_display_shortcut(item: QCItem) -> str:
         return item.question_shortcut
     if raw_lbl:
         clean = raw_lbl
-        for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] "):
+        for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] ", "[Précodée] "):
             if clean.startswith(prefix):
                 clean = clean[len(prefix) :]
         clean = clean.split(" — ")[0].strip()

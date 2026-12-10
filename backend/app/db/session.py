@@ -62,7 +62,11 @@ def create_configured_engine(dsn: str, readonly: bool = False) -> Engine:
 
 
 # Columns added after the first release: (table, column, DDL type). create_all() never alters tables.
-_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (("qc_batches", "assigned_to", "NVARCHAR(128)"),)
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("qc_batches", "assigned_to", "NVARCHAR(128)"),
+    ("qc_batches", "precoded_options", "NVARCHAR(MAX)"),
+    ("qc_items", "precoded_codes", "NVARCHAR(MAX)"),
+)
 
 
 def _add_missing_columns(engine: Engine) -> None:
@@ -72,6 +76,8 @@ def _add_missing_columns(engine: Engine) -> None:
             continue
         columns = {c["name"] for c in inspect(engine).get_columns(table)}
         if column not in columns:
+            if engine.dialect.name == "sqlite":
+                ddl_type = "TEXT" if ddl_type.endswith("(MAX)") else ddl_type
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE {table} ADD {column} {ddl_type} NULL"))
 

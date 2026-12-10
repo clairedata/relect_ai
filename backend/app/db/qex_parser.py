@@ -1,6 +1,7 @@
 """Parser for Askia .qex binary dictionary stored in [Cca].[dbo].[Surveys].[ZippedQexFile]."""
 
 import io
+import itertools
 import re
 import struct
 import unicodedata
@@ -25,12 +26,28 @@ def is_autre_precisez_name(shortcut: str, label: str = "") -> bool:
     return "autre" in ascii_text and "precis" in ascii_text
 
 
+# Askia question types stored right after the shortcut in each CQuestion record
+QEX_TYPE_CLOSED = 1
+QEX_TYPE_OPEN = 4
+QEX_TYPE_NUMERIC = 5
+
+
 @dataclass(slots=True)
 class QexQuestionMeta:
     question_id: int
     shortcut: str
     label: str
     is_hidden: bool = False
+    # Position in the questionnaire file (= questionnaire order) and Askia type code
+    position: int = 0
+    qtype: int | None = None
+    is_question: bool = True
+
+
+@dataclass(slots=True)
+class QexModalities:
+    captions: dict[int, str]  # response id (ClosedData value) -> caption
+    by_question: dict[int, list[int]]  # QuestionID -> ordered response ids
 
 
 def _read_mfc_cstring(buf: bytes, pos: int) -> tuple[str, int] | None:
@@ -78,16 +95,35 @@ def _extract_caption_after(raw: bytes, start_pos: int, fallback: str) -> str:
     return fallback
 
 
-def parse_qex_questions(qex_blob: bytes) -> dict[int, QexQuestionMeta]:
-    """Decode QuestionID -> (shortcut, label, is_hidden) from Askia ZippedQexFile bytes."""
+def _record_shape(raw: bytes, record_pos: int, end_p: int) -> dict:
+    """Flags after the shortcut: u16 is_question, u16 depth, u16 type, u16 hidden."""
+    if end_p + 6 > len(raw):
+        return {"position": record_pos}
+    is_question = struct.unpack_from("<H", raw, end_p)[0] == 1
+    qtype = struct.unpack_from("<H", raw, end_p + 4)[0]
+    return {
+        "position": record_pos,
+        "qtype": qtype if is_question else None,
+        "is_question": is_question,
+    }
+
+
+def _unzip_qex(qex_blob: bytes) -> bytes:
     if not qex_blob:
-        return {}
+        return b""
     try:
         with zipfile.ZipFile(io.BytesIO(qex_blob)) as zf:
             if "data" not in zf.namelist():
-                return {}
-            raw = zf.read("data")
+                return b""
+            return zf.read("data")
     except zipfile.BadZipFile:
+        return b""
+
+
+def parse_qex_questions(qex_blob: bytes) -> dict[int, QexQuestionMeta]:
+    """Decode QuestionID -> (shortcut, label, is_hidden) from Askia ZippedQexFile bytes."""
+    raw = _unzip_qex(qex_blob)
+    if not raw:
         return {}
 
     questions: dict[int, QexQuestionMeta] = {}
@@ -109,6 +145,7 @@ def parse_qex_questions(qex_blob: bytes) -> dict[int, QexQuestionMeta]:
                     shortcut=shortcut,
                     label=label,
                     is_hidden=is_hidden,
+                    **_record_shape(raw, idx0, end_p),
                 )
 
     # Subsequent CQuestion objects use MFC class back-reference 0x8001 (\x01\x80)
@@ -132,7 +169,89 @@ def parse_qex_questions(qex_blob: bytes) -> dict[int, QexQuestionMeta]:
                         shortcut=shortcut,
                         label=label,
                         is_hidden=is_hidden,
+                        **_record_shape(raw, idx, end_p),
                     )
         start = idx + 1
 
     return questions
+
+
+_CSTRING = b"\xff\xfe\xff"
+# CModalite record: [class tag] u32 id, 6 zero bytes, f64, u32, u32 language, CString caption
+_MODALITY_HEADER = 26
+
+
+def parse_qex_modalities(
+    qex_blob: bytes, questions: dict[int, QexQuestionMeta] | None = None
+) -> QexModalities:
+    """Decode the response list (id -> caption) of closed questions from the .qex file."""
+    raw = _unzip_qex(qex_blob)
+    captions: dict[int, str] = {}
+    positions: list[tuple[int, int]] = []
+    if not raw:
+        return QexModalities(captions={}, by_question={})
+    i = raw.find(_CSTRING)
+    while i != -1:
+        s = i - _MODALITY_HEADER
+        if (
+            s >= 9
+            and (raw[s - 1] == 0x80 or raw[s - 9 : s] == b"CModalite")
+            and raw[s + 4 : s + 10] == b"\x00" * 6
+        ):
+            rid = struct.unpack_from("<I", raw, s)[0]
+            res = _read_mfc_cstring(raw, i)
+            if res and 0 < rid < 100_000_000 and rid not in captions:
+                caption = " ".join(res[0].split())
+                if caption:
+                    captions[rid] = caption
+                    positions.append((s, rid))
+        i = raw.find(_CSTRING, i + 1)
+
+    by_question: dict[int, list[int]] = {}
+    if questions:
+        # A response belongs to the last question record written before it
+        ordered = sorted((q.position, q.question_id) for q in questions.values() if q.is_question)
+        cursor = 0
+        current: int | None = None
+        for pos, rid in sorted(positions):
+            while cursor < len(ordered) and ordered[cursor][0] < pos:
+                current = ordered[cursor][1]
+                cursor += 1
+            if current is not None:
+                by_question.setdefault(current, []).append(rid)
+    return QexModalities(captions=captions, by_question=by_question)
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_OPEN_SUFFIXES = ("_ouvert", "_open", "_o", "o")
+
+
+def _norm_caption(label: str) -> str:
+    return " ".join(_HTML_TAG_RE.sub(" ", label or "").split()).lower()
+
+
+def _same_short_label(open_q: QexQuestionMeta, closed_q: QexQuestionMeta) -> bool:
+    o = open_q.shortcut.strip().lower()
+    c = closed_q.shortcut.strip().lower()
+    if o == c or any(o == c + suffix for suffix in _OPEN_SUFFIXES):
+        return True
+    caption = _norm_caption(open_q.label)
+    return bool(caption) and caption != o and caption == _norm_caption(closed_q.label)
+
+
+def find_precoded_pairs(questions: dict[int, QexQuestionMeta]) -> dict[int, int]:
+    """Precoded question = an open question immediately followed by a closed one sharing its
+    short label (e.g. Q12o typed by the interviewer, then coded into Q12). Returns open -> closed."""
+    ordered = sorted(
+        (q for q in questions.values() if q.is_question and q.qtype is not None),
+        key=lambda q: q.position,
+    )
+    pairs: dict[int, int] = {}
+    for first, second in itertools.pairwise(ordered):
+        if (
+            first.qtype == QEX_TYPE_OPEN
+            and second.qtype == QEX_TYPE_CLOSED
+            and _same_short_label(first, second)
+        ):
+            pairs[first.question_id] = second.question_id
+    return pairs

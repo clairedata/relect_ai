@@ -51,6 +51,9 @@ export interface OpenQuestion {
   is_autre_precisez?: boolean;
   is_list_field?: boolean;
   response_count?: number;
+  is_precoded?: boolean;
+  precoded_with?: string;
+  precoded_options?: string[];
 }
 
 export interface BatchStats {
@@ -101,6 +104,8 @@ export interface QCItem {
   locked_until: string | null;
   reviewed_by: string | null;
   reviewed_at: string | null;
+  /** Precoded question: modalities coded by the interviewer in the paired closed question */
+  precoded_codes?: string | null;
 }
 
 export interface ClaimResult {
