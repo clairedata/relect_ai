@@ -99,11 +99,59 @@ async def run_batch_ai_pipeline(
         )
     except Exception:
         with session_factory() as session:
-            batch = session.get(QCBatch, batch_id)
-            if batch is not None and batch.status == "ANALYZING_AI":
-                batch.status = "READY_FOR_REVIEW"
-                session.commit()
+            _close_interrupted_batch(
+                session, batch_id, "Analyse IA interrompue par une erreur : relancez les erreurs IA"
+            )
+            session.commit()
         raise
+
+
+def run_batch_ai_pipeline_blocking(**kwargs) -> dict[str, int]:
+    """Run the pipeline in its own event loop: call it from a worker thread, never from the
+    FastAPI event loop, so slow DB phases and LLM calls never freeze other users' requests."""
+    return asyncio.run(run_batch_ai_pipeline(**kwargs))
+
+
+def _close_interrupted_batch(session: Session, batch_id: int, reason: str) -> int:
+    """Turn leftover PENDING items into AI_ERROR and make the batch reviewable again."""
+    batch = session.get(QCBatch, batch_id)
+    if batch is None:
+        return 0
+    count = (
+        session.query(QCItem)
+        .filter(QCItem.batch_id == batch_id, QCItem.ai_status == "PENDING")
+        .update(
+            {"ai_status": "AI_ERROR", "ai_reason": reason, "ai_confidence": None},
+            synchronize_session=False,
+        )
+    )
+    if batch.status in ("EXTRACTING", "ANALYZING_AI"):
+        batch.status = "READY_FOR_REVIEW"
+    return int(count)
+
+
+def recover_interrupted_batches(session_factory: sessionmaker[Session]) -> list[int]:
+    """At startup, release batches left in EXTRACTING/ANALYZING_AI by a server stop or crash.
+
+    Only valid with a single API process (uvicorn without --workers > 1): another process could
+    otherwise still be analysing one of these batches.
+    """
+    with session_factory() as session:
+        stuck_ids = [
+            b.batch_id
+            for b in session.query(QCBatch)
+            .filter(QCBatch.status.in_(("EXTRACTING", "ANALYZING_AI")))
+            .all()
+        ]
+        for bid in stuck_ids:
+            n = _close_interrupted_batch(
+                session,
+                bid,
+                "Analyse IA interrompue (arrêt du serveur) : relancez les erreurs IA",
+            )
+            logger.warning("interrupted_batch_recovered", batch_id=bid, items_marked_ai_error=n)
+        session.commit()
+    return stuck_ids
 
 
 async def _run_batch_ai_pipeline_impl(

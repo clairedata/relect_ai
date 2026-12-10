@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.ai.pipeline import recover_interrupted_batches
 from app.api.routes_batches import router as batches_router
 from app.api.routes_history import router as history_router
 from app.api.routes_review import router as review_router
@@ -20,6 +21,9 @@ async def lifespan(_app: FastAPI):
     configure_logging(settings.log_level)
     logger = get_logger("app.main")
     engines = get_db_engines()
+    recovered = recover_interrupted_batches(engines.StagingSessionLocal)
+    if recovered:
+        logger.warning("interrupted_batches_released_at_startup", batch_ids=recovered)
     logger.info(
         "askia_qc_backend_started",
         app_mode=settings.app_mode,

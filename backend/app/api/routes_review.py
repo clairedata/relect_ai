@@ -298,7 +298,7 @@ def submit_bulk_decision(
 
 
 @router.post("/batches/{batch_id}/ai-command", response_model=AICommandOut)
-async def run_global_ai_command(
+def run_global_ai_command(
     batch_id: int,
     payload: AICommandIn,
     session: Session = Depends(get_staging_session),
@@ -370,24 +370,30 @@ async def run_global_ai_command(
         dedup_groups[key].append(it)
 
     settings = get_settings()
-    semaphore = asyncio.Semaphore(settings.llm_max_concurrency)
-    chunk_size = 20
 
-    tasks = [
-        _run_with_retry(
-            coro_factory=lambda ch=rep_prompt_items[i : i + chunk_size]: provider.apply_global_instruction(
-                payload.instruction, ch
-            ),
-            semaphore=semaphore,
-            log_label="global_ai_command",
-            batch_size=len(rep_prompt_items[i : i + chunk_size]),
-            max_retries=settings.llm_max_retries,
-        )
-        for i in range(0, len(rep_prompt_items), chunk_size)
-    ]
+    async def _run_all_chunks():
+        # Own event loop (asyncio.run below): this sync route runs in a worker thread, so the
+        # API event loop stays free while the LLM answers.
+        semaphore = asyncio.Semaphore(settings.llm_max_concurrency)
+        chunk_size = 20
+
+        tasks = [
+            _run_with_retry(
+                coro_factory=lambda ch=rep_prompt_items[i : i + chunk_size]: provider.apply_global_instruction(
+                    payload.instruction, ch
+                ),
+                semaphore=semaphore,
+                log_label="global_ai_command",
+                batch_size=len(rep_prompt_items[i : i + chunk_size]),
+                max_retries=settings.llm_max_retries,
+            )
+            for i in range(0, len(rep_prompt_items), chunk_size)
+        ]
+
+        return await asyncio.gather(*tasks)
 
     try:
-        chunk_responses = await asyncio.gather(*tasks)
+        chunk_responses = asyncio.run(_run_all_chunks())
     except LLMProviderError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -469,6 +475,12 @@ def refresh_batch_conflicts(
     username: str = Depends(get_current_user),
 ) -> RefreshConflictsOut:
     """Reload CONFLICT items from Askia, then re-run the AI analysis on them in background."""
+    batch = session.get(QCBatch, batch_id)
+    if batch is not None and batch.status == "ANALYZING_AI":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Une analyse IA est en cours sur ce lot : réessayez quand elle sera terminée.",
+        )
     try:
         result = refresh_conflict_items(
             session, gateway, batch_id, username, payload.item_ids if payload else None

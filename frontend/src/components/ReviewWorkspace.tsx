@@ -521,6 +521,26 @@ export function ReviewWorkspace({
     [batch, busy, onRefreshBatch, username]
   );
 
+  const handleRetryAIErrors = async () => {
+    if (!batch) return;
+    setBusy(true);
+    setBanner({ type: "info", message: "Relance de l'analyse IA sur les erreurs uniquement..." });
+    try {
+      const savedPrompt =
+        window.localStorage.getItem(`askia_qc_prompt_${batch.survey_id}`)?.trim() || null;
+      // force=false: only AI_ERROR items are re-analysed, human decisions are untouched
+      await qcApi.reanalyzeBatch(username, batch.batch_id, false, false, savedPrompt);
+      await onRefreshBatch(batch.batch_id);
+    } catch (err) {
+      setBanner({
+        type: "error",
+        message: err instanceof Error ? err.message : "Erreur lors de la relance des erreurs IA",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRefreshConflicts = async () => {
     if (!batch) return;
     setBusy(true);
@@ -619,6 +639,9 @@ export function ReviewWorkspace({
     allItems.length > 0 ? Math.round((totalFilteredItemCount / allItems.length) * 100) : 0;
   const approvedCount = allItems.filter((i) => i.review_status === "APPROVED").length;
   const conflictCount = allItems.filter((i) => i.review_status === "CONFLICT").length;
+  const aiErrorCount = allItems.filter(
+    (i) => i.ai_status === "AI_ERROR" && i.review_status === "UNREVIEWED"
+  ).length;
 
   const activeInterviewLabel = useMemo(
     () => (activeInterviewRow ? getInterviewLabel(activeInterviewRow) : null),
@@ -728,6 +751,19 @@ export function ReviewWorkspace({
                     {batchStatus === "ANALYZING_AI"
                       ? "Analyse IA en cours..."
                       : "Relancer l'analyse IA"}
+                  </button>
+                )}
+
+                {!isDemoMode && aiErrorCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy || batchStatus === "ANALYZING_AI"}
+                    onClick={() => void handleRetryAIErrors()}
+                    title="Relance l'IA uniquement sur les réponses dont l'analyse a échoué"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/60 bg-amber-500/15 px-3 py-1.5 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-40"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Relancer les erreurs IA ({aiErrorCount})
                   </button>
                 )}
 

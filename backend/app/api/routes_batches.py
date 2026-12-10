@@ -1,11 +1,11 @@
 """Routes for QC batch creation, AI pipeline execution, and batch status."""
 
-import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.ai.pipeline import run_batch_ai_pipeline
+from app.ai.pipeline import run_batch_ai_pipeline_blocking
 from app.ai.providers import LLMProvider
 from app.api.deps import (
     get_askia_gateway,
@@ -25,8 +25,25 @@ from app.services.extraction import batch_to_out, create_extraction_batch
 logger = get_logger(__name__)
 router = APIRouter(prefix="/api/batches", tags=["batches"])
 
-# Keep strong references to background AI tasks so they are not garbage-collected mid-flight
-_BACKGROUND_TASKS: set[asyncio.Task] = set()
+# AI pipelines run in worker threads, each with its own event loop: the API event loop is never
+# blocked by their DB work, and at most 2 batches are analysed at the same time.
+_AI_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-pipeline")
+
+
+def _pipeline_kwargs(
+    batch_id: int,
+    provider: LLMProvider,
+    use_hash_cache: bool = True,
+    custom_prompt: str | None = None,
+) -> dict:
+    return {
+        "batch_id": batch_id,
+        "session_factory": get_db_engines().StagingSessionLocal,
+        "provider": provider,
+        "settings": get_settings(),
+        "use_hash_cache": use_hash_cache,
+        "custom_prompt": custom_prompt,
+    }
 
 
 def schedule_ai_pipeline(
@@ -35,25 +52,15 @@ def schedule_ai_pipeline(
     use_hash_cache: bool = True,
     custom_prompt: str | None = None,
 ) -> None:
-    engines = get_db_engines()
-    settings = get_settings()
+    kwargs = _pipeline_kwargs(batch_id, provider, use_hash_cache, custom_prompt)
 
-    async def _runner() -> None:
+    def _runner() -> None:
         try:
-            await run_batch_ai_pipeline(
-                batch_id=batch_id,
-                session_factory=engines.StagingSessionLocal,
-                provider=provider,
-                settings=settings,
-                use_hash_cache=use_hash_cache,
-                custom_prompt=custom_prompt,
-            )
+            run_batch_ai_pipeline_blocking(**kwargs)
         except Exception as exc:
             logger.exception("background_ai_pipeline_failed", batch_id=batch_id, error=str(exc))
 
-    task = asyncio.create_task(_runner())
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    _AI_EXECUTOR.submit(_runner)
 
 
 @router.get("", response_model=list[BatchOut])
@@ -63,7 +70,7 @@ def list_batches(session: Session = Depends(get_staging_session)) -> list[BatchO
 
 
 @router.post("", response_model=BatchOut, status_code=status.HTTP_201_CREATED)
-async def create_batch(
+def create_batch(
     payload: BatchCreateIn,
     session: Session = Depends(get_staging_session),
     gateway: AskiaGateway = Depends(get_askia_gateway),
@@ -76,13 +83,9 @@ async def create_batch(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     if payload.run_ai_sync:
-        engines = get_db_engines()
-        await run_batch_ai_pipeline(
-            batch_id=batch.batch_id,
-            session_factory=engines.StagingSessionLocal,
-            provider=provider,
-            settings=get_settings(),
-            custom_prompt=payload.custom_prompt,
+        # Plain `def` route: FastAPI runs it in a threadpool, so this blocks only this request
+        run_batch_ai_pipeline_blocking(
+            **_pipeline_kwargs(batch.batch_id, provider, custom_prompt=payload.custom_prompt)
         )
         session.expire_all()
         batch = session.get(QCBatch, batch.batch_id)
@@ -105,7 +108,7 @@ def get_batch(
 
 
 @router.post("/{batch_id}/analyze", response_model=BatchOut)
-async def reanalyze_batch(
+def reanalyze_batch(
     batch_id: int,
     sync: bool = True,
     force: bool = True,
@@ -119,11 +122,18 @@ async def reanalyze_batch(
 
     custom_prompt = payload.custom_prompt if payload else None
 
+    if batch.status == "ANALYZING_AI":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Une analyse IA est déjà en cours sur ce lot.",
+        )
+
     if force:
         batch.status = "ANALYZING_AI"
+        # Human decisions (APPROVED/REJECTED), pushed data and conflicts are never reset
         items = (
             session.query(QCItem)
-            .filter(QCItem.batch_id == batch_id, QCItem.review_status != "PUSHED")
+            .filter(QCItem.batch_id == batch_id, QCItem.review_status == "UNREVIEWED")
             .all()
         )
         for it in items:
@@ -158,14 +168,10 @@ async def reanalyze_batch(
         session.commit()
 
     if sync:
-        engines = get_db_engines()
-        await run_batch_ai_pipeline(
-            batch_id=batch.batch_id,
-            session_factory=engines.StagingSessionLocal,
-            provider=provider,
-            settings=get_settings(),
-            use_hash_cache=not force,
-            custom_prompt=custom_prompt,
+        run_batch_ai_pipeline_blocking(
+            **_pipeline_kwargs(
+                batch.batch_id, provider, use_hash_cache=not force, custom_prompt=custom_prompt
+            )
         )
         session.expire_all()
         batch = session.get(QCBatch, batch_id)
