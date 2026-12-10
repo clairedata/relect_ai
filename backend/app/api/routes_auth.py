@@ -270,11 +270,12 @@ def read_ai_instructions(
 @router.put("/settings/ai-instructions", response_model=InstructionsOut)
 def write_ai_instructions(
     payload: InstructionsIn,
-    admin: CurrentUser = Depends(require_admin),
+    account: CurrentUser = Depends(get_current_account),
     session: Session = Depends(get_staging_session),
 ) -> InstructionsOut:
+    """Any logged-in user may edit them; the author and date of the last change are kept."""
     try:
-        row = set_global_instructions(session, payload.text, admin.username)
+        row = set_global_instructions(session, payload.text, account.username)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return InstructionsOut(text=row.value, updated_by=row.updated_by, updated_at=row.updated_at)

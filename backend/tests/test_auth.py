@@ -178,19 +178,17 @@ def test_permanent_instructions_reach_every_analysis(auth_client, users):
 
     auth_client.app.dependency_overrides[get_llm_provider] = lambda: RecordingProvider()
 
+    assert auth_client.put("/api/settings/ai-instructions", json={"text": "x"}).status_code == 401
+
+    # Every logged-in reviewer can edit the permanent instructions; the author is recorded
     login(auth_client, "alice")
     assert auth_client.get("/api/settings/ai-instructions").json()["text"] == ""
-    assert auth_client.put(
-        "/api/settings/ai-instructions", json={"text": "Ne jamais corriger les sigles"}
-    ).status_code == 403
-
-    login(auth_client, "admin")
     saved = auth_client.put(
         "/api/settings/ai-instructions", json={"text": "  Ne jamais corriger les sigles  "}
     )
     assert saved.status_code == 200
     assert saved.json()["text"] == "Ne jamais corriger les sigles"
-    assert saved.json()["updated_by"] == "admin"
+    assert saved.json()["updated_by"] == "alice"
 
     login(auth_client, "alice")
     create_batch(auth_client)

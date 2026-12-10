@@ -205,7 +205,7 @@ function Workspace({ account, onLogout }: { account: Account; onLogout: () => vo
       </main>
 
       {showInstructions && (
-        <AiInstructionsModal canEdit={isAdmin} onClose={() => setShowInstructions(false)} />
+        <AiInstructionsModal canEdit onClose={() => setShowInstructions(false)} />
       )}
 
       {showPassword && (

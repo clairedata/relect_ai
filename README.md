@@ -43,6 +43,6 @@ L'application exige une connexion. Les comptes sont locaux, stockés dans la bas
 
 - **Premier administrateur** : depuis `backend/`, lancez `uv run python scripts/create_user.py <identifiant> --admin`. Le mot de passe est demandé au clavier. Autre possibilité : renseignez `QC_ADMIN_USERNAME` et `QC_ADMIN_PASSWORD` dans `.env` ; le compte est alors créé au démarrage, uniquement si aucun compte n'existe encore.
 - **Relecteur** : voit ses lots et les lots libres. Un lot qu'il crée ou qu'il prend (« Prendre ») disparaît pour les autres relecteurs jusqu'à ce qu'il le libère (« Libérer »).
-- **Administrateur** : voit tous les lots, peut les attribuer à n'importe qui, gère les comptes (écran « Utilisateurs ») et les instructions IA permanentes.
-- **Instructions IA permanentes** (barre latérale, « Instructions IA ») : elles s'ajoutent à chaque analyse et à chaque instruction IA, pour toutes les études. Les consignes propres à une étude s'y ajoutent ensuite.
+- **Administrateur** : voit tous les lots, peut les attribuer à n'importe qui et gère les comptes (écran « Utilisateurs »).
+- **Instructions IA permanentes** (barre latérale, « Instructions IA ») : modifiables par tout utilisateur connecté (l'auteur et la date de la dernière modification sont affichés). Elles s'ajoutent à chaque analyse et à chaque instruction IA, pour toutes les études. Les consignes propres à une étude s'y ajoutent ensuite.
 - Après 5 échecs de connexion, l'identifiant est bloqué 5 minutes. Derrière HTTPS, mettez `AUTH_COOKIE_SECURE=true`.
