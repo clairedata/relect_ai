@@ -25,7 +25,9 @@ from app.services.auth import CurrentUser
 
 
 @pytest.fixture()
-def test_engines(tmp_path: Path) -> Generator[tuple[Engine, Engine, sessionmaker[Session]], None, None]:
+def test_engines(
+    tmp_path: Path,
+) -> Generator[tuple[Engine, Engine, sessionmaker[Session]], None, None]:
     staging_db = tmp_path / "test_staging.db"
     askia_db = tmp_path / "test_askia.db"
     staging_engine = create_configured_engine(f"sqlite:///{staging_db}")

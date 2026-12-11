@@ -31,7 +31,9 @@ def test_gemini_uses_its_own_key_and_model(test_settings):
 
 
 def test_gemini_legacy_single_key_still_works(test_settings):
-    s = _settings(test_settings, llm_api_key="AIza-old", llm_model="gemini-2.0-flash")
+    s = _settings(
+        test_settings, llm_api_key="AIza-old", llm_model="gemini-2.0-flash", gemini_api_key=""
+    )
     prov = build_llm_provider(s)
     assert prov.inner.api_key == "AIza-old"
     assert prov.inner.model == "gemini-2.0-flash"
@@ -95,3 +97,70 @@ def test_gemini_request_sends_key_in_header_only(monkeypatch):
     assert seen["key"] == "AIza-secret"
     assert "AIza-secret" not in seen["url"]
     assert "models/gemini-2.5-flash:generateContent" in seen["url"]
+
+
+def test_quota_error_carries_the_requested_wait():
+    from app.ai.providers import _retry_after_seconds
+
+    google = httpx.Response(
+        429,
+        json={
+            "error": {
+                "code": 429,
+                "details": [
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "57s"}
+                ],
+            }
+        },
+    )
+    assert _retry_after_seconds(google) == 57.0
+    assert _retry_after_seconds(httpx.Response(429, headers={"retry-after": "12"})) == 12.0
+    assert _retry_after_seconds(httpx.Response(429, text="quota")) is None
+
+
+def test_pipeline_waits_what_the_provider_asked(monkeypatch):
+    from app.ai import pipeline
+
+    waits: list[float] = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(pipeline.asyncio, "sleep", fake_sleep)
+    calls = {"n": 0}
+
+    async def flaky():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise LLMProviderError("429", retryable=True, retry_after=57)
+        return "ok"
+
+    result = asyncio.run(
+        pipeline._run_with_retry(
+            flaky, asyncio.Semaphore(1), log_label="t", batch_size=1, max_retries=3
+        )
+    )
+    assert result == "ok"
+    assert waits == [58]
+
+
+def test_pipeline_gives_up_at_once_when_quota_is_exhausted_for_hours(monkeypatch):
+    from app.ai import pipeline
+
+    waits: list[float] = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(pipeline.asyncio, "sleep", fake_sleep)
+
+    async def daily_quota():
+        raise LLMProviderError("429 per day", retryable=True, retry_after=78552)
+
+    with pytest.raises(LLMProviderError):
+        asyncio.run(
+            pipeline._run_with_retry(
+                daily_quota, asyncio.Semaphore(1), log_label="t", batch_size=1, max_retries=4
+            )
+        )
+    assert waits == []

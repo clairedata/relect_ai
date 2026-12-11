@@ -81,7 +81,9 @@ def test_push_blocks_and_rolls_back_on_optimistic_hash_conflict(test_engines):
         # Simulate concurrent modification in AskiaSupervisor on Interview 1005
         with askia_engine.begin() as conn:
             conn.execute(
-                text("UPDATE Survey_101 SET Q1o = 'Modifié dans Supervisor' WHERE InterviewID = 1005")
+                text(
+                    "UPDATE Survey_101 SET Q1o = 'Modifié dans Supervisor' WHERE InterviewID = 1005"
+                )
             )
 
         res = push_approved_to_askia(session, gateway, batch.batch_id, "claire.m")
@@ -150,8 +152,16 @@ def test_push_and_rollback_simulate_locally_when_read_only(test_engines, tmp_pat
     db_file = tmp_path / "ro_askia_survey.db"
     rw_engine = create_configured_engine(f"sqlite:///{db_file}", readonly=False)
     with rw_engine.begin() as conn:
-        conn.execute(text("CREATE TABLE Survey_101 (InterviewID INTEGER PRIMARY KEY, Completed INTEGER, Q1o TEXT)"))
-        conn.execute(text("INSERT INTO Survey_101 (InterviewID, Completed, Q1o) VALUES (1, 1, 'texte serveur original')"))
+        conn.execute(
+            text(
+                "CREATE TABLE Survey_101 (InterviewID INTEGER PRIMARY KEY, Completed INTEGER, Q1o TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO Survey_101 (InterviewID, Completed, Q1o) VALUES (1, 1, 'texte serveur original')"
+            )
+        )
     rw_engine.dispose()
 
     ro_engine = create_configured_engine(f"sqlite:///{db_file}", readonly=True)
@@ -192,14 +202,20 @@ def test_push_and_rollback_simulate_locally_when_read_only(test_engines, tmp_pat
 
             # Server row must remain 100% untouched
             with ro_engine.connect() as conn:
-                val = conn.execute(text("SELECT Q1o FROM Survey_101 WHERE InterviewID = 1")).scalar_one()
+                val = conn.execute(
+                    text("SELECT Q1o FROM Survey_101 WHERE InterviewID = 1")
+                ).scalar_one()
                 assert val == "texte serveur original"
 
             # Local staging keeps raw_text intact and records LOCAL_SIMULATION in history
             session.refresh(item)
             assert item.raw_text == "texte serveur original"
             assert item.review_status == "PUSHED"
-            hist = session.query(QCVersionHistory).filter(QCVersionHistory.item_id == item.item_id).all()
+            hist = (
+                session.query(QCVersionHistory)
+                .filter(QCVersionHistory.item_id == item.item_id)
+                .all()
+            )
             assert len(hist) == 1
             assert hist[0].action_type == "LOCAL_SIMULATION"
 

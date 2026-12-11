@@ -107,7 +107,7 @@ class PrivacyGuardProvider:
         return response
 
     async def analyze_interview_coherence_batch(
-        self, interviews: list[InterviewCoherencePromptItem]
+        self, interviews: list[InterviewCoherencePromptItem], custom_prompt: str | None = None
     ):
         mappings: dict[int, dict[str, str]] = {}
         masked_interviews: list[InterviewCoherencePromptItem] = []
@@ -126,7 +126,8 @@ class PrivacyGuardProvider:
             masked_interviews.append(
                 InterviewCoherencePromptItem(interview_id=iv.interview_id, answers=answers)
             )
-        response = await self.inner.analyze_interview_coherence_batch(masked_interviews)
+        kwargs = {"custom_prompt": custom_prompt} if custom_prompt else {}
+        response = await self.inner.analyze_interview_coherence_batch(masked_interviews, **kwargs)
         for res in response.results:
             mapping = mappings.get(res.interview_id, {})
             for fix in res.cell_fixes:

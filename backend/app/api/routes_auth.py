@@ -158,11 +158,15 @@ def change_password(
 ) -> Response:
     user = session.query(QCUser).filter(QCUser.username == account.username).one()
     if not verify_password(payload.current_password, user.password_hash):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Mot de passe actuel incorrect.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Mot de passe actuel incorrect."
+        )
     try:
         check_password_policy(payload.new_password)
     except PasswordPolicyError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     user.password_hash = hash_password(payload.new_password)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -204,7 +208,9 @@ def add_user(
             session, payload.username, payload.password, payload.role, payload.display_name
         )
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     return _user_out(user)
 
 
@@ -219,8 +225,10 @@ def update_user(
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utilisateur introuvable")
 
-    removes_admin = user.role == "admin" and user.is_active and (
-        (payload.role is not None and payload.role != "admin") or payload.is_active is False
+    removes_admin = (
+        user.role == "admin"
+        and user.is_active
+        and ((payload.role is not None and payload.role != "admin") or payload.is_active is False)
     )
     if removes_admin and active_admin_count(session) <= 1:
         raise HTTPException(
@@ -232,7 +240,9 @@ def update_user(
         user.display_name = payload.display_name.strip()
     if payload.role is not None:
         if payload.role not in ROLES:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rôle inconnu.")
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Rôle inconnu."
+            )
         user.role = payload.role
     revoke = False
     if payload.is_active is not None:
@@ -242,7 +252,9 @@ def update_user(
         try:
             check_password_policy(payload.new_password)
         except PasswordPolicyError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
         user.password_hash = hash_password(payload.new_password)
         revoke = revoke or user.username != admin.username
     if revoke:
@@ -277,5 +289,7 @@ def write_ai_instructions(
     try:
         row = set_global_instructions(session, payload.text, account.username)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     return InstructionsOut(text=row.value, updated_by=row.updated_by, updated_at=row.updated_at)

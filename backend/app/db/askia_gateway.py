@@ -200,13 +200,9 @@ class AskiaGateway(Protocol):
         self, survey_id: int, questions: list[OpenQuestionSelection]
     ) -> list[ExtractedVerbatim]: ...
 
-    def get_interview_seeds(
-        self, survey_id: int, interview_ids: list[int]
-    ) -> dict[int, str]: ...
+    def get_interview_seeds(self, survey_id: int, interview_ids: list[int]) -> dict[int, str]: ...
 
-    def apply_updates_transactionally(
-        self, updates: list[AskiaCellUpdate]
-    ) -> AskiaPushOutcome: ...
+    def apply_updates_transactionally(self, updates: list[AskiaCellUpdate]) -> AskiaPushOutcome: ...
 
     def replace_closed_codes(self, request: AskiaRecodeRequest) -> AskiaRecodeOutcome: ...
 
@@ -226,7 +222,9 @@ class SqlServerAskiaGateway:
         self.surveys_engine = surveys_engine
         self.read_only = read_only
         # Exceptions to read-only mode (test studies); ignored without a dedicated write engine
-        self.writable_survey_ids = writable_survey_ids if surveys_write_engine is not None else frozenset()
+        self.writable_survey_ids = (
+            writable_survey_ids if surveys_write_engine is not None else frozenset()
+        )
         self.surveys_write_engine = surveys_write_engine
 
     def is_read_only_for(self, survey_id: int | None) -> bool:
@@ -240,7 +238,8 @@ class SqlServerAskiaGateway:
             return self.surveys_engine
         for upd in updates:
             if self.is_read_only_for(upd.survey_id) or not table_belongs_to_survey(
-                upd.target_table, int(upd.survey_id)  # type: ignore[arg-type]
+                upd.target_table,
+                int(upd.survey_id),  # type: ignore[arg-type]
             ):
                 return None
         return self.surveys_write_engine
@@ -258,10 +257,16 @@ class SqlServerAskiaGateway:
                 .all()
             )
             title_col = "SurveyTitle" if "SurveyTitle" in cols else "Name"
-            path_col = "SurveyPath" if "SurveyPath" in cols else ("Path" if "Path" in cols else None)
+            path_col = (
+                "SurveyPath" if "SurveyPath" in cols else ("Path" if "Path" in cols else None)
+            )
             deleted_filter = "WHERE ISNULL(Deleted, 0) = 0" if "Deleted" in cols else ""
-            path_expr = f"ISNULL([{path_col}], N'') AS SurveyPath" if path_col else "N'' AS SurveyPath"
-            order_expr = "CreationTime DESC, SurveyID DESC" if "CreationTime" in cols else "SurveyID DESC"
+            path_expr = (
+                f"ISNULL([{path_col}], N'') AS SurveyPath" if path_col else "N'' AS SurveyPath"
+            )
+            order_expr = (
+                "CreationTime DESC, SurveyID DESC" if "CreationTime" in cols else "SurveyID DESC"
+            )
 
             query = text(
                 f"""
@@ -320,9 +325,11 @@ class SqlServerAskiaGateway:
         with self.cca_engine.connect() as cca_conn:
             qex_blob = self._load_qex_blob(cca_conn, survey_id)
             try:
-                lf_rows = cca_conn.execute(
-                    text("SELECT DISTINCT FieldName FROM dbo.ListsFields")
-                ).scalars().all()
+                lf_rows = (
+                    cca_conn.execute(text("SELECT DISTINCT FieldName FROM dbo.ListsFields"))
+                    .scalars()
+                    .all()
+                )
                 list_field_names = {str(f).strip().upper() for f in lf_rows if f}
             except Exception:
                 list_field_names = set()
@@ -332,9 +339,10 @@ class SqlServerAskiaGateway:
         modalities = parse_qex_modalities(qex_blob, qdict) if precoded_pairs and qex_blob else None
 
         with self.surveys_engine.connect() as conn:
-            rows = conn.execute(
-                text(
-                    f"""
+            rows = (
+                conn.execute(
+                    text(
+                        f"""
                     SELECT
                         d.QuestionID,
                         COUNT(*) AS nb_rep,
@@ -348,8 +356,11 @@ class SqlServerAskiaGateway:
                     GROUP BY d.QuestionID
                     ORDER BY d.QuestionID
                     """
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
 
         results: list[OpenQuestionInfo] = []
         for row in rows:
@@ -359,9 +370,7 @@ class SqlServerAskiaGateway:
             meta = qdict.get(qid)
             is_hidden = bool(meta and meta.is_hidden)
             is_seed = bool(meta and "seed" in meta.shortcut.lower())
-            is_autre_precisez = bool(
-                meta and is_autre_precisez_name(meta.shortcut, meta.label)
-            )
+            is_autre_precisez = bool(meta and is_autre_precisez_name(meta.shortcut, meta.label))
             is_list_field = bool(
                 meta
                 and not is_seed
@@ -433,9 +442,7 @@ class SqlServerAskiaGateway:
                         if is_precoded and modalities
                         else []
                     ),
-                    precoded_max_responses=(
-                        qdict[closed_qid].max_responses if is_precoded else 1
-                    ),
+                    precoded_max_responses=(qdict[closed_qid].max_responses if is_precoded else 1),
                 )
             )
         return results
@@ -448,9 +455,10 @@ class SqlServerAskiaGateway:
         with self.cca_engine.connect() as cca_conn:
             blob = self._load_qex_blob(cca_conn, survey_id)
         captions = parse_qex_modalities(blob).captions if blob else {}
-        rows = conn.execute(
-            text(
-                f"""
+        rows = (
+            conn.execute(
+                text(
+                    f"""
                 SELECT d.InterviewID, d.ClosedData
                 FROM [dbo].[{tbl}] d WITH (NOLOCK)
                 INNER JOIN [dbo].[{interview_tbl}] i WITH (NOLOCK)
@@ -460,9 +468,12 @@ class SqlServerAskiaGateway:
                   AND d.ClosedData IS NOT NULL
                 ORDER BY d.InterviewID, d.DataOrder
                 """
-            ),
-            {"qid": closed_qid},
-        ).mappings().all()
+                ),
+                {"qid": closed_qid},
+            )
+            .mappings()
+            .all()
+        )
         coded: dict[int, list[int]] = {}
         for row in rows:
             code = int(row["ClosedData"])
@@ -525,9 +536,11 @@ class SqlServerAskiaGateway:
 
         results: list[OpenQuestionInfo] = []
         with self.surveys_engine.connect() as conn:
-            table_rows = conn.execute(
-                tables_query, {"main_table": main_table, "loop_pattern": loop_pattern}
-            ).scalars().all()
+            table_rows = (
+                conn.execute(tables_query, {"main_table": main_table, "loop_pattern": loop_pattern})
+                .scalars()
+                .all()
+            )
 
             for tbl in table_rows:
                 validate_sql_identifier(tbl)
@@ -578,16 +591,20 @@ class SqlServerAskiaGateway:
         return results
 
     def _resolve_loop_column(self, conn, table_name: str) -> str | None:
-        cols = conn.execute(
-            text(
-                """
+        cols = (
+            conn.execute(
+                text(
+                    """
                 SELECT COLUMN_NAME
                 FROM INFORMATION_SCHEMA.COLUMNS
                 WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = :table_name
                 """
-            ),
-            {"table_name": table_name},
-        ).scalars().all()
+                ),
+                {"table_name": table_name},
+            )
+            .scalars()
+            .all()
+        )
         col_set = set(cols)
         return next((c for c in _LOOP_COL_CANDIDATES if c in col_set), None)
 
@@ -638,7 +655,9 @@ class SqlServerAskiaGateway:
                                 raw_text=raw_text,
                                 raw_hash=compute_askia_text_hash(raw_text),
                                 precoded_codes=(
-                                    coded.get(int(row["InterviewID"]), ([], "(aucune modalité codée)"))[1]
+                                    coded.get(
+                                        int(row["InterviewID"]), ([], "(aucune modalité codée)")
+                                    )[1]
                                     if q.precoded_closed_column
                                     else None
                                 ),
@@ -698,7 +717,9 @@ class SqlServerAskiaGateway:
         tbl = validate_sql_identifier(request.target_table)
         col = validate_sql_identifier(request.closed_column)
         if not self._is_eav_table(tbl, col):
-            raise ValueError("Rectification du codage disponible uniquement pour les tables Askia####Data")
+            raise ValueError(
+                "Rectification du codage disponible uniquement pour les tables Askia####Data"
+            )
         if self.is_read_only_for(request.survey_id) or not table_belongs_to_survey(
             tbl, int(request.survey_id)
         ):
@@ -710,14 +731,18 @@ class SqlServerAskiaGateway:
         qid = int(col[4:])
         params = {"iid": int(request.interview_id), "qid": qid}
         with engine.begin() as conn:
-            rows = conn.execute(
-                text(
-                    f"SELECT DataOrder, LoopID1, ClosedData, Duration, AnonymizationType "
-                    f"FROM [dbo].[{tbl}] WITH (UPDLOCK, HOLDLOCK) "
-                    f"WHERE InterviewID = :iid AND QuestionID = :qid ORDER BY DataOrder"
-                ),
-                params,
-            ).mappings().all()
+            rows = (
+                conn.execute(
+                    text(
+                        f"SELECT DataOrder, LoopID1, ClosedData, Duration, AnonymizationType "
+                        f"FROM [dbo].[{tbl}] WITH (UPDLOCK, HOLDLOCK) "
+                        f"WHERE InterviewID = :iid AND QuestionID = :qid ORDER BY DataOrder"
+                    ),
+                    params,
+                )
+                .mappings()
+                .all()
+            )
             if any(r["LoopID1"] is not None for r in rows):
                 return AskiaRecodeOutcome(
                     success=False,
@@ -768,14 +793,10 @@ class SqlServerAskiaGateway:
         )
         return AskiaRecodeOutcome(success=True, current_ids=list(request.new_ids))
 
-    def get_interview_seeds(
-        self, survey_id: int, interview_ids: list[int]
-    ) -> dict[int, str]:
+    def get_interview_seeds(self, survey_id: int, interview_ids: list[int]) -> dict[int, str]:
         return _resolve_interview_seeds(self, survey_id, interview_ids)
 
-    def apply_updates_transactionally(
-        self, updates: list[AskiaCellUpdate]
-    ) -> AskiaPushOutcome:
+    def apply_updates_transactionally(self, updates: list[AskiaCellUpdate]) -> AskiaPushOutcome:
         write_engine = self._write_engine_for(updates)
         if write_engine is None:
             logger.warning("askia_sql_write_blocked_read_only", attempted_updates=len(updates))
@@ -814,9 +835,10 @@ class SqlServerAskiaGateway:
                         qid = int(col[4:])
                         interview_tbl = validate_sql_identifier(f"{tbl[:-4]}Interview")
                         data_order = upd.loop_iteration if upd.loop_iteration is not None else 1
-                        current_row = conn.execute(
-                            text(
-                                f"""
+                        current_row = (
+                            conn.execute(
+                                text(
+                                    f"""
                                 SELECT CAST(d.OpenData AS NVARCHAR(MAX)) AS current_val, i.Completed
                                 FROM [dbo].[{tbl}] d WITH (UPDLOCK, HOLDLOCK)
                                 INNER JOIN [dbo].[{interview_tbl}] i ON i.InterviewID = d.InterviewID
@@ -824,18 +846,22 @@ class SqlServerAskiaGateway:
                                   AND d.QuestionID = :qid
                                   AND d.DataOrder = :data_order
                                 """
-                            ),
-                            {
-                                "interview_id": upd.interview_id,
-                                "qid": qid,
-                                "data_order": data_order,
-                            },
-                        ).mappings().first()
+                                ),
+                                {
+                                    "interview_id": upd.interview_id,
+                                    "qid": qid,
+                                    "data_order": data_order,
+                                },
+                            )
+                            .mappings()
+                            .first()
+                        )
 
                         if (
                             current_row is None
                             or not bool(current_row["Completed"])
-                            or compute_askia_text_hash(current_row["current_val"]) != upd.expected_hash
+                            or compute_askia_text_hash(current_row["current_val"])
+                            != upd.expected_hash
                         ):
                             conflict_ids.append(upd.item_id)
                             continue
@@ -877,20 +903,27 @@ class SqlServerAskiaGateway:
                         params["loop_iteration"] = upd.loop_iteration
 
                     # Lock row & compare UTF-16LE SHA-256 in Python for SQL Server 2008 R2+ compatibility
-                    cur_row = conn.execute(
-                        text(
-                            f"""
+                    cur_row = (
+                        conn.execute(
+                            text(
+                                f"""
                             SELECT CAST([{col}] AS NVARCHAR(MAX)) AS current_val
                             FROM [dbo].[{tbl}] WITH (UPDLOCK, HOLDLOCK)
                             WHERE [InterviewID] = :interview_id
                               AND [Completed] = 1
                               {loop_clause}
                             """
-                        ),
-                        {k: v for k, v in params.items() if k != "new_text"},
-                    ).mappings().first()
+                            ),
+                            {k: v for k, v in params.items() if k != "new_text"},
+                        )
+                        .mappings()
+                        .first()
+                    )
 
-                    if cur_row is None or compute_askia_text_hash(cur_row["current_val"]) != upd.expected_hash:
+                    if (
+                        cur_row is None
+                        or compute_askia_text_hash(cur_row["current_val"]) != upd.expected_hash
+                    ):
                         conflict_ids.append(upd.item_id)
                         continue
 
@@ -904,7 +937,9 @@ class SqlServerAskiaGateway:
                         """
                     ).bindparams(bindparam("new_text", type_=Unicode))
 
-                    res = conn.execute(stmt, {k: v for k, v in params.items() if k != "expected_hash"})
+                    res = conn.execute(
+                        stmt, {k: v for k, v in params.items() if k != "expected_hash"}
+                    )
                     if res.rowcount != 1:
                         conflict_ids.append(upd.item_id)
                     else:
@@ -955,11 +990,15 @@ class SandboxAskiaGateway:
 
     def list_surveys(self) -> list[AskiaSurveyInfo]:
         with self.engine.connect() as conn:
-            rows = conn.execute(
-                text(
-                    "SELECT SurveyID, Name, Path FROM CCA_Surveys WHERE Deleted = 0 ORDER BY SurveyID DESC"
+            rows = (
+                conn.execute(
+                    text(
+                        "SELECT SurveyID, Name, Path FROM CCA_Surveys WHERE Deleted = 0 ORDER BY SurveyID DESC"
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [
             AskiaSurveyInfo(
                 survey_id=int(r["SurveyID"]),
@@ -973,17 +1012,21 @@ class SandboxAskiaGateway:
         self, survey_id: int, include_hidden: bool = True
     ) -> list[OpenQuestionInfo]:
         with self.engine.connect() as conn:
-            rows = conn.execute(
-                text(
-                    """
+            rows = (
+                conn.execute(
+                    text(
+                        """
                     SELECT SurveyID, TableName, ColumnName, QuestionLabel, DataType, MaxLength, IsLoop, LoopColumn
                     FROM Sandbox_Question_Meta
                     WHERE SurveyID = :survey_id
                     ORDER BY IsLoop, TableName, ColumnName
                     """
-                ),
-                {"survey_id": survey_id},
-            ).mappings().all()
+                    ),
+                    {"survey_id": survey_id},
+                )
+                .mappings()
+                .all()
+            )
         return [
             OpenQuestionInfo(
                 survey_id=int(r["SurveyID"]),
@@ -1043,17 +1086,13 @@ class SandboxAskiaGateway:
                     )
         return extracted
 
-    def get_interview_seeds(
-        self, survey_id: int, interview_ids: list[int]
-    ) -> dict[int, str]:
+    def get_interview_seeds(self, survey_id: int, interview_ids: list[int]) -> dict[int, str]:
         return _resolve_interview_seeds(self, survey_id, interview_ids)
 
     def replace_closed_codes(self, request: AskiaRecodeRequest) -> AskiaRecodeOutcome:
         raise ValueError("Le bac à sable ne contient pas de questions précodées")
 
-    def apply_updates_transactionally(
-        self, updates: list[AskiaCellUpdate]
-    ) -> AskiaPushOutcome:
+    def apply_updates_transactionally(self, updates: list[AskiaCellUpdate]) -> AskiaPushOutcome:
         if not updates:
             return AskiaPushOutcome(
                 success=True, conflict_item_ids=[], applied_texts={}, truncated_item_ids=[]

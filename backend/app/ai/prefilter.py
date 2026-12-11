@@ -149,12 +149,15 @@ def apply_deterministic_prefilter(
             # If the cached item had a human-edited/approved fix, reuse that final text
             proposed = (
                 cached.human_final_text
-                if cached.review_status in ("APPROVED", "PUSHED") and cached.human_final_text is not None
+                if cached.review_status in ("APPROVED", "PUSHED")
+                and cached.human_final_text is not None
                 else cached.ai_proposed_text
             )
             item.ai_status = cached.ai_status
             item.ai_proposed_text = proposed if proposed is not None else item.raw_text
-            item.ai_reason = f"[Cache hash] {cached.ai_reason or 'Déjà analysé dans un lot précédent'}"[:500]
+            item.ai_reason = (
+                f"[Cache hash] {cached.ai_reason or 'Déjà analysé dans un lot précédent'}"[:500]
+            )
             item.ai_confidence = cached.ai_confidence if cached.ai_confidence is not None else 0.98
             stats["hash_cache_reused"] += 1
             continue

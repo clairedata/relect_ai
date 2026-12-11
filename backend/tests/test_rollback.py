@@ -109,7 +109,12 @@ def test_rollback_cell_and_push_group_and_interview(test_engines):
     # Level 2: Rollback remaining modified cells of Interview 1001 to original
     with SessionLocal() as session:
         rb2 = rollback_interview(
-            session, gateway, survey_id=101, interview_id=1001, target_mode="original", username="paul.r"
+            session,
+            gateway,
+            survey_id=101,
+            interview_id=1001,
+            target_mode="original",
+            username="paul.r",
         )
         assert rb2.success is True
         assert rb2.restored_count == 2  # Q2o and Q_Loop_Comment iter 2 (Q1o already at orig)

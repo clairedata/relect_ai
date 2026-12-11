@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     # LLM configuration
     llm_provider: Literal["mock", "openai", "gemini", "openai_compatible"] = "mock"
     llm_api_key: str = ""
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash"
     llm_base_url: str = ""
     llm_batch_size: int = Field(default=40, ge=1, le=50)
     llm_max_concurrency: int = Field(default=10, ge=1, le=20)
@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=3, ge=0, le=10)
     # Google AI Studio (Gemini): own key/model so switching provider is one line
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash"
 
     @property
     def gemini_key(self) -> str:
@@ -80,7 +80,7 @@ class Settings(BaseSettings):
         if self.llm_provider == "gemini":
             if model.startswith("gemini") and not self.gemini_api_key:
                 return model  # legacy setup: LLM_MODEL=gemini-...
-            return self.gemini_model or "gemini-2.5-flash"
+            return self.gemini_model or "gemini-3.5-flash"
         return model
 
     # Collaborative review locks

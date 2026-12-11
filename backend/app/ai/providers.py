@@ -65,9 +65,35 @@ class InterviewCoherenceBatchResponse(BaseModel):
 class LLMProviderError(RuntimeError):
     """Raised on transient or fatal LLM API errors."""
 
-    def __init__(self, message: str, retryable: bool = True) -> None:
+    def __init__(
+        self, message: str, retryable: bool = True, retry_after: float | None = None
+    ) -> None:
         super().__init__(message)
         self.retryable = retryable
+        # Seconds the provider asked us to wait (HTTP 429 quota), if it said so
+        self.retry_after = retry_after
+
+
+def _retry_after_seconds(resp: httpx.Response) -> float | None:
+    """Wait requested by the API: Retry-After header or Google RetryInfo.retryDelay ("57s")."""
+    header = resp.headers.get("retry-after")
+    if header:
+        try:
+            return float(header)
+        except ValueError:
+            pass
+    try:
+        details = resp.json().get("error", {}).get("details", [])
+    except (ValueError, AttributeError):
+        return None
+    for det in details if isinstance(details, list) else []:
+        delay = det.get("retryDelay") if isinstance(det, dict) else None
+        if isinstance(delay, str) and delay.endswith("s"):
+            try:
+                return float(delay[:-1])
+            except ValueError:
+                return None
+    return None
 
 
 class LLMProvider(Protocol):
@@ -82,6 +108,7 @@ class LLMProvider(Protocol):
     async def analyze_interview_coherence_batch(
         self,
         interviews: list[InterviewCoherencePromptItem],
+        custom_prompt: str | None = None,
     ) -> InterviewCoherenceBatchResponse: ...
 
     async def apply_global_instruction(
@@ -220,6 +247,7 @@ class MockLLMProvider:
     async def analyze_interview_coherence_batch(
         self,
         interviews: list[InterviewCoherencePromptItem],
+        custom_prompt: str | None = None,
     ) -> InterviewCoherenceBatchResponse:
         results: list[InterviewCoherenceAnalysis] = []
         for iv in interviews:
@@ -281,7 +309,14 @@ class MockLLMProvider:
         low_instr = instruction.lower()
         mark_clean = any(
             tok in low_instr
-            for tok in ("clean", "valide", "correct", "pas une anomalie", "pas d'anomalie", "ignorer anomalie")
+            for tok in (
+                "clean",
+                "valide",
+                "correct",
+                "pas une anomalie",
+                "pas d'anomalie",
+                "ignorer anomalie",
+            )
         )
         code_match = re.search(r"(code\s*\d+[^,\.]*)", instruction, re.IGNORECASE)
         code_tag = f"→ [{code_match.group(1).strip()}]" if code_match else ""
@@ -294,7 +329,24 @@ class MockLLMProvider:
             w.lower()
             for w in re.findall(r"[A-Za-zÀ-ÿ]{4,}", instruction)
             if w.lower()
-            not in {"tous", "toutes", "dans", "pour", "avec", "recoder", "synonymes", "modifier", "clean", "valide", "valides", "correct", "corrects", "correcte", "anomalie", "anomalies"}
+            not in {
+                "tous",
+                "toutes",
+                "dans",
+                "pour",
+                "avec",
+                "recoder",
+                "synonymes",
+                "modifier",
+                "clean",
+                "valide",
+                "valides",
+                "correct",
+                "corrects",
+                "correcte",
+                "anomalie",
+                "anomalies",
+            }
         ]
         for it in items:
             txt = str(it.get("text") or "")
@@ -390,7 +442,9 @@ class OpenAICompatibleProvider:
 
         if resp.status_code in (429, 500, 502, 503, 504):
             raise LLMProviderError(
-                f"Transient LLM HTTP {resp.status_code}: {resp.text[:250]}", retryable=True
+                f"Transient LLM HTTP {resp.status_code}: {resp.text[:250]}",
+                retryable=True,
+                retry_after=_retry_after_seconds(resp),
             )
         if resp.status_code >= 400:
             raise LLMProviderError(
@@ -419,10 +473,11 @@ class OpenAICompatibleProvider:
     async def analyze_interview_coherence_batch(
         self,
         interviews: list[InterviewCoherencePromptItem],
+        custom_prompt: str | None = None,
     ) -> InterviewCoherenceBatchResponse:
         parsed = await self._post_json(
             INTERVIEW_COHERENCE_SYSTEM_PROMPT,
-            build_interview_coherence_prompt(interviews),
+            build_interview_coherence_prompt(interviews, custom_prompt=custom_prompt),
         )
         return InterviewCoherenceBatchResponse.model_validate(parsed)
 
@@ -472,8 +527,7 @@ class GeminiProvider:
 
     async def _post_json(self, system_prompt: str, user_prompt: str) -> dict:
         url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent"
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         )
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -488,16 +542,18 @@ class GeminiProvider:
         async with httpx.AsyncClient(timeout=timeout) as client:
             try:
                 # Key sent as header (never in the URL, which may end up in logs/proxies)
-                resp = await client.post(
-                    url, json=body, headers={"x-goog-api-key": self.api_key}
-                )
+                resp = await client.post(url, json=body, headers={"x-goog-api-key": self.api_key})
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 detail = f"{type(exc).__name__}: {exc}".rstrip(": ")
-                raise LLMProviderError(f"Gemini network/timeout error: {detail}", retryable=True) from exc
+                raise LLMProviderError(
+                    f"Gemini network/timeout error: {detail}", retryable=True
+                ) from exc
 
         if resp.status_code in (429, 500, 502, 503, 504):
             raise LLMProviderError(
-                f"Transient Gemini HTTP {resp.status_code}: {resp.text[:250]}", retryable=True
+                f"Transient Gemini HTTP {resp.status_code}: {resp.text[:250]}",
+                retryable=True,
+                retry_after=_retry_after_seconds(resp),
             )
         if resp.status_code >= 400:
             raise LLMProviderError(
@@ -524,10 +580,11 @@ class GeminiProvider:
     async def analyze_interview_coherence_batch(
         self,
         interviews: list[InterviewCoherencePromptItem],
+        custom_prompt: str | None = None,
     ) -> InterviewCoherenceBatchResponse:
         parsed = await self._post_json(
             INTERVIEW_COHERENCE_SYSTEM_PROMPT,
-            build_interview_coherence_prompt(interviews),
+            build_interview_coherence_prompt(interviews, custom_prompt=custom_prompt),
         )
         return InterviewCoherenceBatchResponse.model_validate(parsed)
 

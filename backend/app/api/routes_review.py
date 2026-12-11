@@ -280,7 +280,9 @@ def submit_item_decision(
     try:
         item = decide_item(session, item_id, username, payload)
     except TextTooLongError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except DecisionNotAllowedError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
@@ -348,7 +350,9 @@ def submit_bulk_decision(
     try:
         items = bulk_decide_items(session, batch_id, username, payload)
     except TextTooLongError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -445,8 +449,8 @@ def run_global_ai_command(
 
         tasks = [
             _run_with_retry(
-                coro_factory=lambda ch=rep_prompt_items[i : i + chunk_size]: provider.apply_global_instruction(
-                    instruction, ch
+                coro_factory=lambda ch=rep_prompt_items[i : i + chunk_size]: (
+                    provider.apply_global_instruction(instruction, ch)
                 ),
                 semaphore=semaphore,
                 log_label="global_ai_command",

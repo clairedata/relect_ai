@@ -19,7 +19,9 @@ def _push_one_correction(client):
 
 
 def _item(client, bid, item_id):
-    return next(it for it in client.get(f"/api/batches/{bid}/items").json() if it["item_id"] == item_id)
+    return next(
+        it for it in client.get(f"/api/batches/{bid}/items").json() if it["item_id"] == item_id
+    )
 
 
 def test_pushed_answer_can_be_edited_and_resent(client):
@@ -41,7 +43,8 @@ def test_pushed_answer_can_be_edited_and_resent(client):
     assert again["raw_text"] == "Deuxième correction"  # what Askia now holds
 
     history = sorted(
-        client.get("/api/history", params={"item_id": iid}).json(), key=lambda h: h["version_number"]
+        client.get("/api/history", params={"item_id": iid}).json(),
+        key=lambda h: h["version_number"],
     )
     assert [h["version_number"] for h in history] == [1, 2]
     assert history[1]["previous_text"] == "Première correction"

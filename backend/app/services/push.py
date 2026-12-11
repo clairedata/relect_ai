@@ -62,9 +62,7 @@ def push_approved_to_askia(
     noop_items: list[QCItem] = []
 
     for item in approved_items:
-        target_text = (
-            item.human_final_text if item.human_final_text is not None else item.raw_text
-        )
+        target_text = item.human_final_text if item.human_final_text is not None else item.raw_text
         if target_text == item.raw_text:
             noop_items.append(item)
             continue
@@ -96,9 +94,7 @@ def push_approved_to_askia(
         if is_read_only_sim:
             # Strict read-only guard: never touch remote Askia SQL; simulate locally in staging only
             for item, upd in zip(changed_items, updates, strict=True):
-                final_text, was_truncated = enforce_truncation_guard(
-                    upd.new_text, upd.max_length
-                )
+                final_text, was_truncated = enforce_truncation_guard(upd.new_text, upd.max_length)
                 if was_truncated:
                     outcome_truncated.append(item.item_id)
                 version_num = _next_version_number(session, item)
@@ -202,9 +198,8 @@ def push_approved_to_askia(
         )
         reminder = None
     else:
-        msg = (
-            f"{len(changed_items)} correction(s) appliquée(s) dans Askia SQL"
-            + (f" ({len(noop_items)} sans modification)." if noop_items else ".")
+        msg = f"{len(changed_items)} correction(s) appliquée(s) dans Askia SQL" + (
+            f" ({len(noop_items)} sans modification)." if noop_items else "."
         )
         reminder = ASKIA_SYNC_REMINDER if changed_items else None
 

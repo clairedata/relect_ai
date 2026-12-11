@@ -26,9 +26,7 @@ def _enforce_select_only(engine: Engine) -> None:
     """Block any SQL statement other than SELECT at the SQLAlchemy cursor boundary."""
 
     @event.listens_for(engine, "before_cursor_execute")
-    def _guard_select(
-        _conn, _cursor, statement: str, _parameters, _context, _executemany
-    ) -> None:
+    def _guard_select(_conn, _cursor, statement: str, _parameters, _context, _executemany) -> None:
         normalized = statement.lstrip().upper()
         if not (
             normalized.startswith("SELECT ")

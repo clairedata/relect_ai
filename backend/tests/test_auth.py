@@ -86,7 +86,10 @@ def test_batch_taken_by_someone_is_hidden_from_others(auth_client, users):
         auth_client.post(f"/api/items/{item_id}/decide", json={"decision": "APPROVED"}).status_code
         == 404
     )
-    assert auth_client.post(f"/api/batches/{bid}/assign", json={"assigned_to": "bob"}).status_code == 404
+    assert (
+        auth_client.post(f"/api/batches/{bid}/assign", json={"assigned_to": "bob"}).status_code
+        == 404
+    )
     assert auth_client.post("/api/rollback/cell", json={"item_id": item_id}).status_code == 404
 
     # Admin sees every batch
@@ -95,7 +98,10 @@ def test_batch_taken_by_someone_is_hidden_from_others(auth_client, users):
 
     # Alice cannot hand her batch to Bob, but can release it
     login(auth_client, "alice")
-    assert auth_client.post(f"/api/batches/{bid}/assign", json={"assigned_to": "bob"}).status_code == 403
+    assert (
+        auth_client.post(f"/api/batches/{bid}/assign", json={"assigned_to": "bob"}).status_code
+        == 403
+    )
     released = auth_client.post(f"/api/batches/{bid}/assign", json={"assigned_to": None})
     assert released.status_code == 200 and released.json()["assigned_to"] is None
 
@@ -116,12 +122,15 @@ def test_batch_taken_by_someone_is_hidden_from_others(auth_client, users):
 def test_user_management_is_admin_only(auth_client, users):
     login(auth_client, "alice")
     assert auth_client.get("/api/users").status_code == 403
-    assert auth_client.post(
-        "/api/users", json={"username": "eve", "password": PWD}
-    ).status_code == 403
+    assert (
+        auth_client.post("/api/users", json={"username": "eve", "password": PWD}).status_code == 403
+    )
 
     login(auth_client, "admin")
-    assert auth_client.post("/api/users", json={"username": "eve", "password": "court"}).status_code == 422
+    assert (
+        auth_client.post("/api/users", json={"username": "eve", "password": "court"}).status_code
+        == 422
+    )
     created = auth_client.post(
         "/api/users", json={"username": "Eve", "password": PWD, "display_name": "Ève"}
     )

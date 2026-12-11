@@ -63,9 +63,7 @@ def _execute_rollback_plans(
 
     if is_read_only_sim:
         for plan in actionable:
-            restored_text, _ = enforce_truncation_guard(
-                plan.target_text, plan.item.max_length
-            )
+            restored_text, _ = enforce_truncation_guard(plan.target_text, plan.item.max_length)
             session.add(
                 QCVersionHistory(
                     push_group_id=rollback_group_id,
@@ -209,7 +207,10 @@ def rollback_cell(
         target_text = entry.applied_text
 
     return _execute_rollback_plans(
-        session, gateway, [_CellRollbackPlan(item=item, latest_history=latest, target_text=target_text)], username
+        session,
+        gateway,
+        [_CellRollbackPlan(item=item, latest_history=latest, target_text=target_text)],
+        username,
     )
 
 

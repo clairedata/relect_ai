@@ -169,7 +169,12 @@ async def test_pipeline_deduplicates_and_normalizes_noop_ortho_fix(test_engines,
     assert provider.sent_item_counts == [2]
 
     with SessionLocal() as session:
-        items = session.query(QCItem).filter(QCItem.batch_id == batch_id).order_by(QCItem.interview_id).all()
+        items = (
+            session.query(QCItem)
+            .filter(QCItem.batch_id == batch_id)
+            .order_by(QCItem.interview_id)
+            .all()
+        )
         assert [it.ai_status for it in items[:3]] == ["ORTHO_FIX", "ORTHO_FIX", "ORTHO_FIX"]
         assert [it.ai_proposed_text for it in items[:3]] == ["William", "William", "William"]
         # Redundant ORTHO_FIX with "Aucune correction nécessaire." must normalize to CLEAN

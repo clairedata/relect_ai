@@ -69,9 +69,7 @@ def claim_review_items(
     lock_until = now + timedelta(minutes=lock_ttl_minutes)
 
     status_filter = (
-        ACTIONABLE_AI_STATUSES
-        if claim_in.ai_status == "ALL_ACTIONABLE"
-        else (claim_in.ai_status,)
+        ACTIONABLE_AI_STATUSES if claim_in.ai_status == "ALL_ACTIONABLE" else (claim_in.ai_status,)
     )
     claimable = and_(
         QCItem.batch_id == batch_id,
@@ -219,9 +217,7 @@ def bulk_decide_items(
             and item.locked_until is not None
             and item.locked_until > now
         ):
-            raise PermissionError(
-                f"L'item #{item.item_id} est verrouillé par {item.locked_by}."
-            )
+            raise PermissionError(f"L'item #{item.item_id} est verrouillé par {item.locked_by}.")
 
     # Already-written or conflicting items are left untouched (they need rollback / refresh)
     skipped = [it.item_id for it in items if it.review_status in _LOCKED_REVIEW_STATUSES]

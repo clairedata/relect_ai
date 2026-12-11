@@ -25,7 +25,9 @@ from app.services.review import (
 
 def _make_batch(SessionLocal, n_items=6, max_length=0, ai_status="ORTHO_FIX"):
     with SessionLocal() as session:
-        batch = QCBatch(survey_id=101, survey_name="S", created_by="alice", status="READY_FOR_REVIEW")
+        batch = QCBatch(
+            survey_id=101, survey_name="S", created_by="alice", status="READY_FOR_REVIEW"
+        )
         session.add(batch)
         session.flush()
         ids = []
@@ -72,7 +74,9 @@ def test_too_long_text_is_refused_not_truncated(test_engines):
                 session,
                 ids[0],
                 "alice",
-                ItemDecisionIn(decision="APPROVED", final_text="Beaucoup trop long pour la colonne"),
+                ItemDecisionIn(
+                    decision="APPROVED", final_text="Beaucoup trop long pour la colonne"
+                ),
             )
         session.expire_all()
         item = session.get(QCItem, ids[0])
@@ -200,7 +204,9 @@ def test_refresh_conflicts_reloads_current_askia_value(test_engines):
         )
         with askia_engine.begin() as conn:
             conn.execute(
-                text("UPDATE Survey_101 SET Q1o = 'Modifié dans Supervisor' WHERE InterviewID = 1005")
+                text(
+                    "UPDATE Survey_101 SET Q1o = 'Modifié dans Supervisor' WHERE InterviewID = 1005"
+                )
             )
         assert push_approved_to_askia(session, gateway, batch.batch_id, "alice").success is False
 

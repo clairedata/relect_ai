@@ -12,8 +12,7 @@ router = APIRouter(prefix="/api/surveys", tags=["surveys"])
 @router.get("", response_model=list[SurveyOut])
 def list_surveys(gateway: AskiaGateway = Depends(get_askia_gateway)) -> list[SurveyOut]:
     return [
-        SurveyOut(survey_id=s.survey_id, name=s.name, path=s.path)
-        for s in gateway.list_surveys()
+        SurveyOut(survey_id=s.survey_id, name=s.name, path=s.path) for s in gateway.list_surveys()
     ]
 
 

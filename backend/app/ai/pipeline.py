@@ -30,6 +30,9 @@ from app.services.instructions import combine_instructions, get_global_instructi
 logger = get_logger(__name__)
 
 
+MAX_RETRY_AFTER_SECONDS = 90
+
+
 async def _run_with_retry[T](
     coro_factory: Callable[[], Awaitable[T]],
     semaphore: asyncio.Semaphore,
@@ -55,7 +58,19 @@ async def _run_with_retry[T](
         except LLMProviderError as exc:
             if not exc.retryable or attempt >= max_retries:
                 raise
+            if exc.retry_after and exc.retry_after > MAX_RETRY_AFTER_SECONDS:
+                # e.g. daily free quota exhausted: waiting hours is pointless, fail now
+                logger.error(
+                    "ai_quota_exhausted",
+                    label=log_label,
+                    retry_after_seconds=exc.retry_after,
+                    error=str(exc),
+                )
+                raise
             delay = min(2**attempt, 16)
+            if exc.retry_after:
+                # Quota (HTTP 429): wait what the provider asked, plus a small margin
+                delay = max(delay, min(exc.retry_after + 1, MAX_RETRY_AFTER_SECONDS))
             attempt += 1
             logger.warning(
                 "ai_batch_retrying",
@@ -238,9 +253,7 @@ async def _run_batch_ai_pipeline_impl(
                         raw_text=item.raw_text,
                         max_length=item.max_length,
                         coded_answer=item.precoded_codes,
-                        precoded_options=tuple(
-                            precoded_options.get(item.question_shortcut, ())
-                        )
+                        precoded_options=tuple(precoded_options.get(item.question_shortcut, ()))
                         if item.precoded_codes is not None
                         else (),
                     )
@@ -314,9 +327,7 @@ async def _run_batch_ai_pipeline_impl(
                 # Distinct status: an API failure must not be mistaken for a semantic anomaly
                 db_item.ai_status = "AI_ERROR"
                 db_item.ai_proposed_text = None
-                db_item.ai_reason = (
-                    "Analyse IA indisponible (erreur API) : relancez l'analyse ou relisez manuellement"
-                )
+                db_item.ai_reason = "Analyse IA indisponible (erreur API) : relancez l'analyse ou relisez manuellement"
                 db_item.ai_confidence = None
                 continue
 
@@ -378,8 +389,16 @@ async def _run_batch_ai_pipeline_impl(
                 it.question_label
             ):
                 continue
-            q_name = it.question_label.split(" — ")[0] if it.question_label else it.question_shortcut
-            for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] ", "[Précodée] "):
+            q_name = (
+                it.question_label.split(" — ")[0] if it.question_label else it.question_shortcut
+            )
+            for prefix in (
+                "[SEED] ",
+                "[Autres_précisez] ",
+                "[Masquée] ",
+                "[Fiche] ",
+                "[Précodée] ",
+            ):
                 if q_name.startswith(prefix):
                     q_name = q_name[len(prefix) :]
             q_name = q_name.strip()
@@ -411,6 +430,11 @@ async def _run_batch_ai_pipeline_impl(
             iv_chunk = multi_question_prompts[i : i + iv_chunk_size]
 
             def _make_iv_call(ch=iv_chunk):
+                # Permanent/operator instructions also bind the coherence pass
+                if custom_prompt and custom_prompt.strip():
+                    return provider.analyze_interview_coherence_batch(
+                        ch, custom_prompt=custom_prompt.strip()
+                    )
                 return provider.analyze_interview_coherence_batch(ch)
 
             iv_tasks.append(
@@ -443,13 +467,17 @@ async def _run_batch_ai_pipeline_impl(
             .all()
         }
         items_by_iv_q: dict[tuple[int, str], QCItem] = {}
-        for it in (
-            session.query(QCItem)
-            .filter(QCItem.batch_id == batch_id)
-            .all()
-        ):
-            q_name = it.question_label.split(" — ")[0] if it.question_label else it.question_shortcut
-            for prefix in ("[SEED] ", "[Autres_précisez] ", "[Masquée] ", "[Fiche] ", "[Précodée] "):
+        for it in session.query(QCItem).filter(QCItem.batch_id == batch_id).all():
+            q_name = (
+                it.question_label.split(" — ")[0] if it.question_label else it.question_shortcut
+            )
+            for prefix in (
+                "[SEED] ",
+                "[Autres_précisez] ",
+                "[Masquée] ",
+                "[Fiche] ",
+                "[Précodée] ",
+            ):
                 if q_name.startswith(prefix):
                     q_name = q_name[len(prefix) :]
             items_by_iv_q[(it.interview_id, q_name.strip().lower())] = it
@@ -466,17 +494,13 @@ async def _run_batch_ai_pipeline_impl(
                 has_anom = any(a.ai_status == "SEMANTIC_ANOMALY" for a in iv.answers)
                 status_val = "WARNING" if has_anom else "OK"
                 summary_val = (
-                    "Anomalie à vérifier sur la réponse."
-                    if has_anom
-                    else "Réponse cohérente."
+                    "Anomalie à vérifier sur la réponse." if has_anom else "Réponse cohérente."
                 )
                 conf_val = 0.95
 
             if coherence and coherence.cell_fixes:
                 for fix in coherence.cell_fixes:
-                    target_item = items_by_iv_q.get(
-                        (iv.interview_id, fix.question.strip().lower())
-                    )
+                    target_item = items_by_iv_q.get((iv.interview_id, fix.question.strip().lower()))
                     if (
                         target_item
                         and fix.proposed_text

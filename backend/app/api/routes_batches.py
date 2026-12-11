@@ -91,10 +91,14 @@ def assign_batch_route(
 ) -> BatchOut:
     assignee = payload.assigned_to.strip().lower() if payload.assigned_to else None
     if assignee is not None and (
-        session.query(QCUser).filter(QCUser.username == assignee, QCUser.is_active.is_(True)).first()
+        session.query(QCUser)
+        .filter(QCUser.username == assignee, QCUser.is_active.is_(True))
+        .first()
         is None
     ):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Utilisateur inconnu.")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Utilisateur inconnu."
+        )
     batch = assign_batch(session, batch_id, account, assignee)
     logger.info("batch_assigned", batch_id=batch_id, assigned_to=assignee, by=account.username)
     return batch_to_out(session, batch)

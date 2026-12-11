@@ -176,9 +176,7 @@ class QCVersionHistory(StagingBase):
 
     version_id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     push_group_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    item_id: Mapped[int] = mapped_column(
-        BigIntPK, ForeignKey("qc_items.item_id"), nullable=False
-    )
+    item_id: Mapped[int] = mapped_column(BigIntPK, ForeignKey("qc_items.item_id"), nullable=False)
     survey_id: Mapped[int] = mapped_column(Integer, nullable=False)
     target_table: Mapped[str] = mapped_column(Unicode(256), nullable=False)
     interview_id: Mapped[int] = mapped_column(Integer, nullable=False)

@@ -122,11 +122,7 @@ def build_batch_user_prompt(
                 "item_id": it.item_id,
                 "max_length": it.max_length,
                 "text": it.raw_text,
-                **(
-                    {"modalites_codees": it.coded_answer}
-                    if it.coded_answer is not None
-                    else {}
-                ),
+                **({"modalites_codees": it.coded_answer} if it.coded_answer is not None else {}),
             }
             for it in items
         ],
@@ -153,6 +149,7 @@ def build_batch_user_prompt(
 
 def build_interview_coherence_prompt(
     interviews: list[InterviewCoherencePromptItem],
+    custom_prompt: str | None = None,
 ) -> str:
     """Build a user prompt containing multiple complete interviews for cross-question coherence."""
     payload = {
@@ -176,8 +173,17 @@ def build_interview_coherence_prompt(
             for iv in interviews
         ]
     }
+    prefix = ""
+    if custom_prompt and custom_prompt.strip():
+        prefix = (
+            f"CONSIGNES PRIORITAIRES DE L'OPÉRATEUR :\n{custom_prompt.strip()}\n\n"
+            "Les textes ci-dessous ont déjà été corrigés selon ces consignes (format, majuscules, "
+            "marqueurs de fin…). Ne propose jamais de correction qui défait ou contredit ces "
+            "consignes ; signale uniquement les vraies incohérences entre questions.\n\n"
+        )
     return (
-        "Vérifie la cohérence globale et sémantique inter-questions pour chacune des interviews suivantes :\n"
+        prefix
+        + "Vérifie la cohérence globale et sémantique inter-questions pour chacune des interviews suivantes :\n"
         + json.dumps(payload, ensure_ascii=False)
     )
 

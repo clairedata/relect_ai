@@ -72,9 +72,14 @@ def _cstring(value: str) -> bytes:
 
 def _question_record(qid: int, shortcut: str, qtype: int, hidden: int = 0) -> bytes:
     flags = struct.pack("<HHHH", 1, 4, qtype, hidden)
-    return b"\x00\x00\x01\x80" + struct.pack("<I", qid) + _cstring(shortcut) + flags + _cstring(
-        "Quels labels connaissez-vous ?"
-    ) + b"\x00" * 40
+    return (
+        b"\x00\x00\x01\x80"
+        + struct.pack("<I", qid)
+        + _cstring(shortcut)
+        + flags
+        + _cstring("Quels labels connaissez-vous ?")
+        + b"\x00" * 40
+    )
 
 
 def _modality_record(rid: int, caption: str) -> bytes:
@@ -114,7 +119,11 @@ def test_qex_decodes_question_types_and_closed_responses():
     assert find_precoded_pairs(questions) == {505: 506}
 
     modalities = parse_qex_modalities(blob, questions)
-    assert modalities.captions == {3885: "Label bio européen", 3890: "IGP", 3897: "Réponse complète"}
+    assert modalities.captions == {
+        3885: "Label bio européen",
+        3890: "IGP",
+        3897: "Réponse complète",
+    }
     assert modalities.by_question == {506: [3885, 3890], 507: [3897]}
 
 
@@ -124,7 +133,9 @@ def test_prompt_carries_coding_and_available_responses():
         "QID_505",
         "[Précodée] Q12o — Labels",
         [
-            VerbatimPromptItem(1, "bio", 0, coded_answer="Label bio européen ; IGP", precoded_options=options),
+            VerbatimPromptItem(
+                1, "bio", 0, coded_answer="Label bio européen ; IGP", precoded_options=options
+            ),
             VerbatimPromptItem(2, "demeter", 0, coded_answer="Demeter", precoded_options=options),
         ],
     )
@@ -201,7 +212,10 @@ async def test_pipeline_sends_each_coding_to_the_ai(test_engines, test_settings)
             return await super().analyze_batch(question_shortcut, question_label, items)
 
     await run_batch_ai_pipeline(
-        batch_id=batch_id, session_factory=SessionLocal, provider=Recording(), settings=test_settings
+        batch_id=batch_id,
+        session_factory=SessionLocal,
+        provider=Recording(),
+        settings=test_settings,
     )
     assert sorted(it.coded_answer for it in seen) == ["IGP", "Label bio européen"]
     assert all(it.precoded_options == ("Label bio européen", "IGP", "Demeter") for it in seen)
@@ -244,7 +258,10 @@ async def test_a_modality_caption_never_replaces_the_verbatim(test_engines, test
             )
 
     await run_batch_ai_pipeline(
-        batch_id=batch_id, session_factory=SessionLocal, provider=CaptionCopier(), settings=test_settings
+        batch_id=batch_id,
+        session_factory=SessionLocal,
+        provider=CaptionCopier(),
+        settings=test_settings,
     )
     with SessionLocal() as session:
         item = session.get(QCItem, ids[0])

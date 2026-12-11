@@ -135,7 +135,8 @@ def create_extraction_batch(
     # Automatically attach SEED identifier columns as non-controlled interview metadata
     for (tbl, col), meta in available_meta.items():
         if (tbl, col) not in selected_pairs and (
-            meta.is_seed or is_seed_question_name(meta.shortcut or meta.column_name, meta.question_label)
+            meta.is_seed
+            or is_seed_question_name(meta.shortcut or meta.column_name, meta.question_label)
         ):
             selections.append(
                 OpenQuestionSelection(
