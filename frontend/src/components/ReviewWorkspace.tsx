@@ -4,8 +4,11 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Inbox,
   Loader2,
   Pencil,
@@ -30,6 +33,11 @@ import {
   formatDate,
   inputClass,
 } from "@/components/ui";
+import {
+  AI_COMMAND_MAX_LENGTH,
+  buildSaisieCommand,
+  extractSaisieInstructions,
+} from "@/lib/aiInstructions";
 import { qcApi } from "@/lib/api";
 import type { Batch, BatchMatrix, PrecodedQuestion, QCItem } from "@/lib/types";
 import { RecodeModal } from "@/components/RecodeModal";
@@ -141,6 +149,20 @@ export function ReviewWorkspace({
   useEffect(() => {
     setCurrentPage(0);
   }, [batchId, questionFilter, displayFilter, statusFilter]);
+
+  // Interviews folded by the reviewer (header row only); reset when the batch changes
+  const [collapsedInterviews, setCollapsedInterviews] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    setCollapsedInterviews(new Set());
+  }, [batchId]);
+  const toggleInterview = useCallback((interviewId: number) => {
+    setCollapsedInterviews((prev) => {
+      const next = new Set(prev);
+      if (next.has(interviewId)) next.delete(interviewId);
+      else next.add(interviewId);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -319,10 +341,16 @@ export function ReviewWorkspace({
     () => groupedRows.slice(page * INTERVIEWS_PER_PAGE, (page + 1) * INTERVIEWS_PER_PAGE),
     [groupedRows, page]
   );
+  // Folded interviews are skipped by keyboard navigation and "select all"
   const visibleItems = useMemo(
-    () => pagedRows.flatMap((r) => r.items.map((o) => o.item)),
-    [pagedRows]
+    () =>
+      pagedRows
+        .filter((r) => !collapsedInterviews.has(r.interview_id))
+        .flatMap((r) => r.items.map((o) => o.item)),
+    [collapsedInterviews, pagedRows]
   );
+  const allPageCollapsed =
+    pagedRows.length > 0 && pagedRows.every((r) => collapsedInterviews.has(r.interview_id));
   const filteredItemCount = useMemo(
     () => groupedRows.reduce((acc, r) => acc + r.items.length, 0),
     [groupedRows]
@@ -446,6 +474,33 @@ export function ReviewWorkspace({
     },
     [activeInterviewRow, applyItemsUpdate, batch, loadMatrix, onRefreshBatch, promptColumnKey, promptScope, username]
   );
+
+  const handleApplySaisieInstructions = useCallback(async (): Promise<boolean> => {
+    let section: string | null = null;
+    try {
+      section = extractSaisieInstructions((await qcApi.getAiInstructions()).text ?? "");
+    } catch (err) {
+      showError(err, "Impossible de lire les Instructions IA");
+      return false;
+    }
+    if (!section) {
+      setBanner({
+        tone: "warning",
+        message:
+          "Aucune section « ## Instructions de saisie » dans les Instructions IA (barre latérale). Ajoutez-la pour utiliser ce bouton.",
+      });
+      return false;
+    }
+    const command = buildSaisieCommand(section);
+    if (command.length > AI_COMMAND_MAX_LENGTH) {
+      setBanner({
+        tone: "warning",
+        message: `La section « Instructions de saisie » est trop longue (${section.length} caractères) : raccourcissez-la dans les Instructions IA.`,
+      });
+      return false;
+    }
+    return handleGlobalAICommand(command);
+  }, [handleGlobalAICommand]);
 
   const reanalyze = useCallback(
     async (force: boolean, prompt: string | null, startMsg: string): Promise<boolean> => {
@@ -836,6 +891,7 @@ export function ReviewWorkspace({
           inputRef={promptInputRef}
           onRunGlobalCommand={handleGlobalAICommand}
           onReanalyzeWithPrompt={handleReanalyzeWithPrompt}
+          onApplySaisieInstructions={handleApplySaisieInstructions}
         />
       </Card>
 
@@ -888,6 +944,27 @@ export function ReviewWorkspace({
             <option value="PUSHED">Envoyées</option>
             <option value="CONFLICT">Conflits</option>
           </select>
+
+          {pagedRows.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={
+                allPageCollapsed ? (
+                  <ChevronsUpDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronsDownUp className="h-3.5 w-3.5" />
+                )
+              }
+              onClick={() =>
+                setCollapsedInterviews(
+                  allPageCollapsed ? new Set() : new Set(pagedRows.map((r) => r.interview_id))
+                )
+              }
+            >
+              {allPageCollapsed ? "Tout déplier" : "Tout replier"}
+            </Button>
+          )}
 
           <div className="ml-auto flex items-center gap-2">
             {selectedIds.size > 0 ? (
@@ -1008,15 +1085,33 @@ export function ReviewWorkspace({
                 {pagedRows.map((row) => {
                   const rowIds = row.items.filter((o) => !isLockedForDecision(o.item)).map((o) => o.item.item_id);
                   const label = interviewLabel(row);
+                  const collapsed = collapsedInterviews.has(row.interview_id);
                   return (
                     <Fragment key={row.interview_id}>
-                      <tr className="border-y border-line bg-surface-100/70">
+                      <tr className="border-y border-ink-900 bg-ink-900 text-white">
                         <td colSpan={5} className="px-3 py-2">
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                            <span className="text-sm font-semibold text-ink-900">{label}</span>
+                            <button
+                              type="button"
+                              onClick={() => toggleInterview(row.interview_id)}
+                              aria-expanded={!collapsed}
+                              aria-label={`${collapsed ? "Afficher" : "Masquer"} les réponses de ${label}`}
+                              title={collapsed ? "Afficher les réponses" : "Masquer les réponses"}
+                              className="-ml-1 inline-flex h-6 w-6 items-center justify-center rounded text-white/80 transition hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-white"
+                            >
+                              {collapsed ? (
+                                <ChevronRight className="h-4 w-4" />
+                              ) : (
+                                <ChevronDown className="h-4 w-4" />
+                              )}
+                            </button>
+                            <span className="text-sm font-semibold text-white">{label}</span>
                             {row.seed_value && (
-                              <span className="text-xs text-ink-500">Interview #{row.interview_id}</span>
+                              <span className="text-xs text-white/60">Interview #{row.interview_id}</span>
                             )}
+                            <span className="text-xs text-white/60">
+                              {row.items.length} réponse{row.items.length > 1 ? "s" : ""}
+                            </span>
                             {row.global_status !== "OK" && (
                               <Badge tone={row.global_status === "INCOHERENT" ? "danger" : "warning"}>
                                 <AlertTriangle className="h-3 w-3" />
@@ -1024,13 +1119,13 @@ export function ReviewWorkspace({
                               </Badge>
                             )}
                             {row.global_status !== "OK" && (
-                              <span className="min-w-0 flex-1 text-xs text-ink-600">{row.global_summary}</span>
+                              <span className="min-w-0 flex-1 text-xs text-white/80">{row.global_summary}</span>
                             )}
                             {rowIds.length > 1 && (
                               <span className="ml-auto flex gap-1">
                                 <Button
                                   size="sm"
-                                  variant="ghost"
+                                  variant="inverse"
                                   disabled={busy}
                                   onClick={() =>
                                     void handleBulkDecide(rowIds, "use_ai_proposal", `${label} : réponses validées.`)
@@ -1040,7 +1135,7 @@ export function ReviewWorkspace({
                                 </Button>
                                 <Button
                                   size="sm"
-                                  variant="ghost"
+                                  variant="inverse"
                                   disabled={busy}
                                   onClick={() =>
                                     void handleBulkDecide(rowIds, "reject", `${label} : réponses rejetées.`)
@@ -1053,7 +1148,7 @@ export function ReviewWorkspace({
                           </div>
                         </td>
                       </tr>
-                      {row.items.map(({ shortcut, item: it }) => (
+                      {!collapsed && row.items.map(({ shortcut, item: it }) => (
                         <ReviewRow
                           key={it.item_id}
                           item={it}

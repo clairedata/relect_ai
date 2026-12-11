@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
-import { RefreshCw, SlidersHorizontal, Sparkles } from "lucide-react";
+import { RefreshCw, SlidersHorizontal, Sparkles, WandSparkles } from "lucide-react";
 import type { MatrixColumn } from "@/lib/types";
 import { Button, inputClass, textareaClass } from "@/components/ui";
 
@@ -19,6 +19,7 @@ interface GlobalAIPromptBarProps {
   inputRef: React.RefObject<HTMLInputElement | null>;
   onRunGlobalCommand: (instruction: string) => Promise<boolean>;
   onReanalyzeWithPrompt: (studyPrompt: string) => Promise<boolean>;
+  onApplySaisieInstructions: () => Promise<boolean>;
 }
 
 /** Isolated component: typing here never re-renders the review table. */
@@ -34,6 +35,7 @@ export const GlobalAIPromptBar = memo(function GlobalAIPromptBar({
   inputRef,
   onRunGlobalCommand,
   onReanalyzeWithPrompt,
+  onApplySaisieInstructions,
 }: GlobalAIPromptBarProps) {
   const [instruction, setInstruction] = useState("");
   const [showStudyPrompt, setShowStudyPrompt] = useState(false);
@@ -89,6 +91,15 @@ export const GlobalAIPromptBar = memo(function GlobalAIPromptBar({
         />
         <Button type="submit" variant="primary" disabled={!canSend} loading={aiCommandRunning}>
           Appliquer
+        </Button>
+        <Button
+          variant="secondary"
+          icon={<WandSparkles className="h-4 w-4 text-brand-600" />}
+          disabled={busy || aiCommandRunning}
+          onClick={() => void onApplySaisieInstructions()}
+          title="Applique la section « Instructions de saisie » des Instructions IA aux réponses non relues (selon la cible choisie)"
+        >
+          Instructions de saisie
         </Button>
         <Button
           variant={hasStudyPrompt ? "secondary" : "ghost"}

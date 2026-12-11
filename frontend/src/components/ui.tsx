@@ -8,7 +8,7 @@ import type { Batch } from "@/lib/types";
 /* Buttons                                                             */
 /* ------------------------------------------------------------------ */
 
-type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "success";
+type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "success" | "inverse";
 type ButtonSize = "sm" | "md";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
@@ -17,6 +17,8 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   ghost: "text-ink-600 hover:bg-surface-100 hover:text-ink-900",
   danger: "border border-red-200 bg-white text-red-700 hover:bg-red-50",
   success: "bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm",
+  // On dark backgrounds (interview header rows)
+  inverse: "text-white/90 hover:bg-white/15 hover:text-white",
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
