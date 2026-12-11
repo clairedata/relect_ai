@@ -32,7 +32,8 @@ class Settings(BaseSettings):
     @property
     def writable_survey_ids(self) -> frozenset[int]:
         return frozenset(
-            int(part) for part in self.askia_writable_survey_ids.replace(";", ",").split(",")
+            int(part)
+            for part in self.askia_writable_survey_ids.replace(";", ",").split(",")
             if part.strip().isdigit()
         )
 
@@ -57,6 +58,30 @@ class Settings(BaseSettings):
     llm_max_concurrency: int = Field(default=10, ge=1, le=20)
     llm_timeout_seconds: float = Field(default=120.0, ge=5.0, le=300.0)
     llm_max_retries: int = Field(default=3, ge=0, le=10)
+    # Google AI Studio (Gemini): own key/model so switching provider is one line
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+
+    @property
+    def gemini_key(self) -> str:
+        """Gemini key; LLM_API_KEY is reused only for a legacy all-Gemini setup, never an OpenAI key."""
+        if self.gemini_api_key:
+            return self.gemini_api_key
+        if self.llm_model.startswith("gemini") and not self.llm_api_key.startswith("sk-"):
+            return self.llm_api_key
+        return ""
+
+    @property
+    def active_llm_model(self) -> str:
+        """Model actually used by the configured provider."""
+        model = self.llm_model
+        if self.llm_provider == "openai" and (not model or model.startswith("gemini")):
+            return "gpt-4o-mini"
+        if self.llm_provider == "gemini":
+            if model.startswith("gemini") and not self.gemini_api_key:
+                return model  # legacy setup: LLM_MODEL=gemini-...
+            return self.gemini_model or "gemini-2.5-flash"
+        return model
 
     # Collaborative review locks
     lock_ttl_minutes: int = Field(default=15, ge=1, le=120)

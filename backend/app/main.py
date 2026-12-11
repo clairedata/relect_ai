@@ -57,11 +57,7 @@ def create_app() -> FastAPI:
     @app.get("/api/health", tags=["system"])
     def health_check() -> dict[str, object]:
         current = get_settings()
-        active_model = current.llm_model
-        if current.llm_provider == "openai" and (
-            not active_model or active_model.startswith("gemini")
-        ):
-            active_model = "gpt-4o-mini"
+        active_model = current.active_llm_model
         return {
             "status": "ok",
             "app_mode": current.app_mode,

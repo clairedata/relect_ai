@@ -438,6 +438,28 @@ class OpenAICompatibleProvider:
         return AIBatchResponse.model_validate(parsed)
 
 
+def _gemini_text(data: dict) -> str:
+    """Text of the first Gemini candidate; blocked or empty answers become LLMProviderError."""
+    block = (data.get("promptFeedback") or {}).get("blockReason")
+    if block:
+        raise LLMProviderError(f"Gemini a bloqué la requête ({block})", retryable=False)
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise LLMProviderError("Gemini n'a renvoyé aucune réponse", retryable=True)
+    candidate = candidates[0]
+    parts = (candidate.get("content") or {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+    if not text.strip():
+        reason = candidate.get("finishReason", "inconnue")
+        raise LLMProviderError(
+            f"Réponse Gemini vide (raison : {reason})",
+            retryable=reason not in ("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"),
+        )
+    if candidate.get("finishReason") == "MAX_TOKENS":
+        raise LLMProviderError("Réponse Gemini tronquée (MAX_TOKENS)", retryable=True)
+    return text
+
+
 class GeminiProvider:
     """Async provider for Google Gemini generateContent REST API with strict JSON output."""
 
@@ -482,9 +504,7 @@ class GeminiProvider:
                 f"Fatal Gemini HTTP {resp.status_code}: {resp.text[:250]}", retryable=False
             )
 
-        data = resp.json()
-        content = data["candidates"][0]["content"]["parts"][0]["text"]
-        return _extract_json_object(content)
+        return _extract_json_object(_gemini_text(resp.json()))
 
     async def analyze_batch(
         self,
@@ -551,9 +571,12 @@ def _build_external_provider(settings: Settings) -> LLMProvider:
             timeout_seconds=settings.llm_timeout_seconds,
         )
     if settings.llm_provider == "gemini":
+        api_key = settings.gemini_key
+        if not api_key:
+            raise ValueError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini")
         return GeminiProvider(
-            api_key=settings.llm_api_key,
-            model=settings.llm_model,
+            api_key=api_key,
+            model=settings.active_llm_model,
             timeout_seconds=settings.llm_timeout_seconds,
         )
     raise ValueError(f"Unsupported LLM provider: {settings.llm_provider}")
