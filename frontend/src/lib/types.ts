@@ -54,6 +54,8 @@ export interface OpenQuestion {
   is_precoded?: boolean;
   precoded_with?: string;
   precoded_options?: string[];
+  /** "precoded", "autre" (Autre, précisez attached to its closed question) or "" */
+  coding_kind?: string;
 }
 
 export interface BatchStats {
@@ -114,9 +116,13 @@ export interface QCItem {
 export interface PrecodedQuestion {
   question_shortcut: string;
   max_responses: number;
-  /** False when the study is read-only: the coding can only be viewed */
+  /** False when the coding list could not be read: the coding can only be viewed */
   editable: boolean;
   options: { id: number; caption: string }[];
+  /** "precoded" (Q12o coded into Q12) or "autre" (Autre, précisez completing a closed list) */
+  kind?: "precoded" | "autre";
+  /** Read-only study: a change is recorded in the staging database only, Askia is untouched */
+  simulated?: boolean;
 }
 
 export interface ClaimResult {

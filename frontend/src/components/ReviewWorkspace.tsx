@@ -41,6 +41,7 @@ import {
 import { qcApi } from "@/lib/api";
 import type { Batch, BatchMatrix, PrecodedQuestion, QCItem } from "@/lib/types";
 import { RecodeModal } from "@/components/RecodeModal";
+import { suggestModalities } from "@/lib/coding";
 
 interface ReviewWorkspaceProps {
   username: string;
@@ -389,7 +390,12 @@ export function ReviewWorkspace({
     try {
       await qcApi.recodeItem(username, item.item_id, codeIds);
       setRecodingItem(null);
-      setBanner({ tone: "success", message: "Codage rectifié et écrit dans Askia." });
+      setBanner({
+        tone: "success",
+        message: precodedQuestions[item.question_shortcut]?.simulated
+          ? "[SIMULATION — ASKIA INTACT] Codage enregistré dans la base tampon uniquement."
+          : "Codage rectifié et écrit dans Askia.",
+      });
     } catch (err) {
       setRecodingItem(null);
       showError(err, "Rectification du codage impossible");
@@ -1167,7 +1173,7 @@ export function ReviewWorkspace({
                           onCancelEdit={() => setEditingItemId(null)}
                           onDecide={(decision, text) => void handleDecideSingle(it, decision, text)}
                           onRestoreOriginal={() => void handleRestoreOriginal(it)}
-                          canRecode={Boolean(precodedQuestions[it.question_shortcut]?.editable)}
+                          coding={precodedQuestions[it.question_shortcut]}
                           onRecode={() => setRecodingItem(it)}
                         />
                       ))}
@@ -1278,7 +1284,7 @@ const ReviewRow = memo(function ReviewRow({
   onCancelEdit,
   onDecide,
   onRestoreOriginal,
-  canRecode,
+  coding,
   onRecode,
 }: {
   item: QCItem;
@@ -1294,9 +1300,16 @@ const ReviewRow = memo(function ReviewRow({
   onCancelEdit: () => void;
   onDecide: (decision: "APPROVED" | "REJECTED", text?: string) => void;
   onRestoreOriginal: () => void;
-  canRecode: boolean;
+  coding: PrecodedQuestion | undefined;
   onRecode: () => void;
 }) {
+  // Every answer of a question with modalities (precoded or "Autre, précisez") gets the button
+  const hasCoding = Boolean(coding) || it.precoded_codes != null;
+  const canRecode = Boolean(coding?.editable) && it.precoded_code_ids != null;
+  const isAutre = coding?.kind === "autre";
+  const autreSuggestion =
+    isAutre && coding ? suggestModalities(it.raw_text, coding.options)[0] : undefined;
+  const alreadyCoded = Boolean(autreSuggestion && it.precoded_code_ids?.includes(autreSuggestion.id));
   const proposal = it.human_final_text ?? it.ai_proposed_text ?? it.raw_text;
   const changed = proposal !== it.raw_text;
   const locked = isLockedForDecision(it);
@@ -1333,30 +1346,48 @@ const ReviewRow = memo(function ReviewRow({
       </td>
       <td className="px-3 py-3 break-words text-ink-700">
         {changed ? <DiffViewer before={it.raw_text} after={proposal} mode="before" /> : it.raw_text}
-        {it.precoded_codes != null && (
+        {hasCoding && (
           <div className="mt-1.5 rounded-md bg-violet-50 px-2 py-1 text-xs text-violet-800">
             <div className="flex items-start justify-between gap-2">
               <span>
                 <span className="font-medium">
-                  {it.precoded_original_codes != null ? "Codé (rectifié) :" : "Codé :"}
+                  {isAutre
+                    ? it.precoded_original_codes != null
+                      ? "Codé dans la liste (rectifié) :"
+                      : "Codé dans la liste :"
+                    : it.precoded_original_codes != null
+                      ? "Codé (rectifié) :"
+                      : "Codé :"}
                 </span>{" "}
-                {it.precoded_codes}
+                {it.precoded_codes ?? "(codage non lu pour cette réponse)"}
               </span>
-              {canRecode && (
+              {hasCoding && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !canRecode}
                   onClick={(e) => {
                     e.stopPropagation();
                     onRecode();
                   }}
-                  className="shrink-0 font-medium text-violet-700 underline-offset-2 hover:underline disabled:opacity-50"
-                  title="Choisir d'autres modalités : écrit dans Askia"
+                  className="shrink-0 font-medium text-violet-700 underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:no-underline"
+                  title={
+                    !canRecode
+                      ? "Liste des modalités indisponible pour ce lot (extrait avant la rectification du codage) : créez un nouveau lot"
+                      : coding?.simulated
+                        ? "Étude en lecture seule : simulation, Askia n'est pas modifié"
+                        : "Choisir d'autres modalités : écrit dans Askia"
+                  }
                 >
                   Modifier le codage
+                  {coding?.simulated && canRecode ? " (simulation)" : ""}
                 </button>
               )}
             </div>
+            {autreSuggestion && !alreadyCoded && (
+              <div className="mt-0.5 text-amber-700">
+                Correspond peut-être à la modalité « {autreSuggestion.caption} »
+              </div>
+            )}
             {it.precoded_original_codes != null && (
               <div className="mt-0.5 text-violet-600/80">Avant : {it.precoded_original_codes}</div>
             )}

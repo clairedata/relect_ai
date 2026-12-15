@@ -30,6 +30,8 @@ class OpenQuestionOut(BaseModel):
     is_precoded: bool = False
     precoded_with: str = ""
     precoded_options: list[str] = Field(default_factory=list)
+    # "precoded", "autre" (Autre, précisez with its closed question) or "" (plain open question)
+    coding_kind: str = ""
 
 
 class QuestionSelectionIn(BaseModel):
@@ -119,6 +121,9 @@ class PrecodedQuestionOut(BaseModel):
     max_responses: int
     editable: bool
     options: list[PrecodedOptionOut]
+    kind: str = "precoded"
+    # Read-only study: a change is recorded in the staging database only, never in Askia
+    simulated: bool = False
 
 
 class ClaimItemsIn(BaseModel):

@@ -120,9 +120,10 @@ def create_extraction_batch(
                 precoded_closed_column=meta.precoded_closed_column,
             )
         )
-        if meta.is_precoded:
+        if meta.coding_kind and meta.precoded_closed_column:
             precoded_options[meta.column_name] = PrecodedConfig(
                 closed_column=meta.precoded_closed_column,
+                kind=meta.coding_kind,
                 max_responses=meta.precoded_max_responses,
                 options=[
                     PrecodedOption(id=rid, caption=caption)

@@ -363,7 +363,7 @@ def test_recode_writes_new_codes_and_keeps_an_audit_trail(test_engines):
         assert gateway.codes == [3890]
 
 
-def test_recode_refuses_invalid_choices_and_read_only_studies(test_engines):
+def test_recode_refuses_invalid_choices(test_engines):
     from app.services.precoded import RecodeNotAllowedError, recode_item
 
     _, _, SessionLocal = test_engines
@@ -373,8 +373,6 @@ def test_recode_refuses_invalid_choices_and_read_only_studies(test_engines):
         for bad in ([], [9999], [3884, 3890], [3885]):
             with pytest.raises(RecodeNotAllowedError):
                 recode_item(session, gateway, item_id, bad, "alice")
-        with pytest.raises(RecodeNotAllowedError):
-            recode_item(session, _FakeEavGateway([3885], writable=False), item_id, [3884], "alice")
     assert gateway.requests == []
 
 

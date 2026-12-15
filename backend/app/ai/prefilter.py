@@ -66,6 +66,14 @@ def is_known_standard_code(text: str) -> bool:
     return ascii_norm in KNOWN_STANDARD_CODES
 
 
+def _autre_columns_of(item: QCItem, cache: dict[int, set[str]]) -> set[str]:
+    from app.services.precoded import autre_columns
+
+    if item.batch_id not in cache:
+        cache[item.batch_id] = autre_columns(item.batch)
+    return cache[item.batch_id]
+
+
 def apply_deterministic_prefilter(
     session: Session, items: list[QCItem], use_hash_cache: bool = True
 ) -> tuple[list[QCItem], dict[str, int]]:
@@ -81,6 +89,7 @@ def apply_deterministic_prefilter(
         "hash_cache_reused": 0,
         "queued_for_ai": 0,
     }
+    autre_cache: dict[int, set[str]] = {}
 
     # Only reuse hash cache from human-validated (APPROVED/PUSHED) items so unreviewed
     # or mock-mode results never block a real LLM from analyzing new verbatims.
@@ -134,7 +143,10 @@ def apply_deterministic_prefilter(
             continue
 
         # Precoded answers are always checked against their coding: no shortcut
-        precoded = item.precoded_codes is not None
+        # ("Autre, précisez" answers also carry their coding, but are plain open answers)
+        precoded = item.precoded_codes is not None and (
+            item.question_shortcut not in _autre_columns_of(item, autre_cache)
+        )
 
         if not precoded and is_known_standard_code(item.raw_text):
             item.ai_status = "CLEAN"

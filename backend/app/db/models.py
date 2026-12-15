@@ -155,6 +155,8 @@ class QCRecodeHistory(StagingBase):
     new_ids: Mapped[str] = mapped_column(UnicodeText, nullable=False)
     previous_captions: Mapped[str] = mapped_column(UnicodeText, nullable=False)
     new_captions: Mapped[str] = mapped_column(UnicodeText, nullable=False)
+    # Read-only study: the change was recorded here only, Askia was not touched
+    is_simulation: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     applied_by: Mapped[str] = mapped_column(Unicode(128), nullable=False)
     applied_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
 

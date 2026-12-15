@@ -301,13 +301,17 @@ def list_precoded_questions(
     batch = session.get(QCBatch, batch_id)
     if batch is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lot introuvable")
-    writable = not is_gateway_read_only_for(gateway, batch.survey_id)
+    simulated = is_gateway_read_only_for(gateway, batch.survey_id)
     return [
         PrecodedQuestionOut(
             question_shortcut=column,
             max_responses=cfg.max_responses,
-            editable=writable and bool(cfg.closed_column) and all(o.id for o in cfg.options),
+            editable=bool(cfg.closed_column)
+            and bool(cfg.options)
+            and all(o.id for o in cfg.options),
             options=[PrecodedOptionOut(id=o.id, caption=o.caption) for o in cfg.options],
+            kind=cfg.kind,
+            simulated=simulated,
         )
         for column, cfg in load_precoded_config(batch).items()
     ]

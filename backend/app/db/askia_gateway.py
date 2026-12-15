@@ -13,6 +13,7 @@ from app.core.security import (
     validate_sql_identifier,
 )
 from app.db.qex_parser import (
+    find_autre_precisez_parents,
     find_precoded_pairs,
     is_autre_precisez_name,
     is_seed_question_name,
@@ -99,6 +100,9 @@ class OpenQuestionInfo:
     precoded_options: list[str] = field(default_factory=list)
     precoded_option_ids: list[int] = field(default_factory=list)
     precoded_max_responses: int = 1
+    # "precoded" (Q12o coded into Q12) or "autre" (Q6_Autres_précisez completing Q6's list);
+    # both expose the paired closed question so its coding can be read and changed
+    coding_kind: str = ""
 
 
 @dataclass(slots=True)
@@ -336,7 +340,12 @@ class SqlServerAskiaGateway:
 
         qdict = parse_qex_questions(qex_blob) if qex_blob else {}
         precoded_pairs = find_precoded_pairs(qdict)
-        modalities = parse_qex_modalities(qex_blob, qdict) if precoded_pairs and qex_blob else None
+        autre_parents = find_autre_precisez_parents(qdict)
+        modalities = (
+            parse_qex_modalities(qex_blob, qdict)
+            if (precoded_pairs or autre_parents) and qex_blob
+            else None
+        )
 
         with self.surveys_engine.connect() as conn:
             rows = (
@@ -379,6 +388,12 @@ class SqlServerAskiaGateway:
             )
             closed_qid = precoded_pairs.get(qid)
             is_precoded = closed_qid is not None and not is_seed and not is_list_field
+            coding_kind = "precoded" if is_precoded else ""
+            if not is_precoded and is_autre_precisez and not is_seed:
+                closed_qid = autre_parents.get(qid)
+                if closed_qid is not None and modalities and modalities.by_question.get(closed_qid):
+                    coding_kind = "autre"
+            has_coding = coding_kind != ""
             if (
                 is_hidden
                 and not is_seed
@@ -427,22 +442,23 @@ class SqlServerAskiaGateway:
                     is_list_field=is_list_field,
                     response_count=nb_rep,
                     is_precoded=is_precoded,
-                    precoded_with=(qdict[closed_qid].shortcut if is_precoded else ""),
-                    precoded_closed_column=(f"QID_{closed_qid}" if is_precoded else None),
+                    precoded_with=(qdict[closed_qid].shortcut if has_coding else ""),
+                    precoded_closed_column=(f"QID_{closed_qid}" if has_coding else None),
                     precoded_options=(
                         [
                             modalities.captions[rid]
                             for rid in modalities.by_question.get(closed_qid, [])
                         ]
-                        if is_precoded and modalities
+                        if has_coding and modalities
                         else []
                     ),
                     precoded_option_ids=(
                         list(modalities.by_question.get(closed_qid, []))
-                        if is_precoded and modalities
+                        if has_coding and modalities
                         else []
                     ),
-                    precoded_max_responses=(qdict[closed_qid].max_responses if is_precoded else 1),
+                    precoded_max_responses=(qdict[closed_qid].max_responses if has_coding else 1),
+                    coding_kind=coding_kind,
                 )
             )
         return results

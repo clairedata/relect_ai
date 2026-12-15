@@ -26,6 +26,7 @@ from app.core.security import enforce_truncation_guard
 from app.db.models import QCBatch, QCInterviewReview, QCItem, utc_now
 from app.db.qex_parser import is_seed_question_name
 from app.services.instructions import combine_instructions, get_global_instructions_text
+from app.services.precoded import autre_columns, coding_for_ai
 
 logger = get_logger(__name__)
 
@@ -229,18 +230,20 @@ async def _run_batch_ai_pipeline_impl(
         session.commit()
 
         precoded_options = _load_precoded_options(batch)
+        autre_cols = autre_columns(batch)
 
         # Deduplicate identical raw_text within the same question so OpenAI only analyzes each unique wording once
         grouped: dict[tuple[str, str, str], list[VerbatimPromptItem]] = defaultdict(list)
         seen_text_rep: dict[tuple[str, str, str, str | None], int] = {}
         rep_id_by_item_id: dict[int, int] = {}
         for item in non_seed_remaining:
+            coded = coding_for_ai(item, autre_cols)
             # Same wording with a different coding must be checked separately
             dedup_key = (
                 item.target_table,
                 item.question_shortcut,
                 item.raw_text,
-                item.precoded_codes,
+                coded,
             )
             rep_id = seen_text_rep.get(dedup_key)
             if rep_id is None:
@@ -252,9 +255,9 @@ async def _run_batch_ai_pipeline_impl(
                         item_id=item.item_id,
                         raw_text=item.raw_text,
                         max_length=item.max_length,
-                        coded_answer=item.precoded_codes,
+                        coded_answer=coded,
                         precoded_options=tuple(precoded_options.get(item.question_shortcut, ()))
-                        if item.precoded_codes is not None
+                        if coded is not None
                         else (),
                     )
                 )
@@ -314,6 +317,7 @@ async def _run_batch_ai_pipeline_impl(
             raise ValueError(f"Batch {batch_id} disappeared")
         survey_id = batch.survey_id
         options_by_question = _load_precoded_options(batch)
+        autre_cols = autre_columns(batch)
 
         pending_db_items = (
             session.query(QCItem)
@@ -336,10 +340,11 @@ async def _run_batch_ai_pipeline_impl(
             db_item.ai_confidence = analysis.confidence
 
             # Precoded answer: the verbatim must never be replaced by a modality caption
-            if db_item.precoded_codes is not None and _is_modality_caption(
+            db_coded = coding_for_ai(db_item, autre_cols)
+            if db_coded is not None and _is_modality_caption(
                 analysis.proposed_text,
                 options_by_question.get(db_item.question_shortcut, []),
-                db_item.precoded_codes,
+                db_coded,
             ):
                 analysis.proposed_text = db_item.raw_text
                 if analysis.status == "ORTHO_FIX":
@@ -408,7 +413,7 @@ async def _run_batch_ai_pipeline_impl(
                     question=q_name,
                     text=effective_text,
                     ai_status=it.ai_status,
-                    coded_answer=it.precoded_codes,
+                    coded_answer=coding_for_ai(it, autre_cols),
                 )
             )
         interview_prompts = [
@@ -511,7 +516,7 @@ async def _run_batch_ai_pipeline_impl(
                         safe_fix, _ = enforce_truncation_guard(
                             fix.proposed_text, target_item.max_length
                         )
-                        if target_item.precoded_codes is not None:
+                        if coding_for_ai(target_item, autre_cols) is not None:
                             # Precoded answer: keep the cell analysis made against its coding,
                             # only add the cross-question remark
                             note = f"[Cohérence globale] {fix.reason or 'à vérifier'}"

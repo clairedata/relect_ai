@@ -301,7 +301,13 @@ export function BatchLauncher({ username, onBatchCreated }: BatchLauncherProps) 
                             <span className="text-sm font-medium text-ink-900">
                               {q.shortcut || q.column_name}
                             </span>
-                            {q.is_autre_precisez && <Badge tone="violet">Autres précisez</Badge>}
+                            {q.is_autre_precisez && (
+                              <Badge tone="violet">
+                                {q.coding_kind === "autre" && q.precoded_with
+                                  ? `Autres précisez · recodable dans ${q.precoded_with}`
+                                  : "Autres précisez"}
+                              </Badge>
+                            )}
                             {q.is_list_field && (
                               <Badge tone="neutral">Fiche · non analysée par l&apos;IA</Badge>
                             )}

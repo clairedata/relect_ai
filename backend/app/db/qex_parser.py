@@ -261,3 +261,42 @@ def find_precoded_pairs(questions: dict[int, QexQuestionMeta]) -> dict[int, int]
         ):
             pairs[first.question_id] = second.question_id
     return pairs
+
+
+_AUTRE_SPLIT_RE = re.compile(r"[\s_\-.]*autres?(?:[\s_\-.].*)?$", re.IGNORECASE)
+
+
+def _strip_accents(value: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", value) if not unicodedata.combining(ch)
+    )
+
+
+def find_autre_precisez_parents(questions: dict[int, QexQuestionMeta]) -> dict[int, int]:
+    """'Autre, précisez' open question -> the closed question whose list it completes.
+
+    Q6_Autres_précisez belongs to Q6 when a closed Q6 exists; otherwise to the closest closed
+    question placed before it in the questionnaire. Returns open QuestionID -> closed QuestionID.
+    """
+    ordered = sorted(
+        (q for q in questions.values() if q.is_question and q.qtype is not None),
+        key=lambda q: q.position,
+    )
+    closed_by_shortcut = {
+        q.shortcut.strip().lower(): q for q in ordered if q.qtype == QEX_TYPE_CLOSED
+    }
+    parents: dict[int, int] = {}
+    last_closed: QexQuestionMeta | None = None
+    for q in ordered:
+        if q.qtype == QEX_TYPE_CLOSED:
+            last_closed = q
+            continue
+        if q.qtype != QEX_TYPE_OPEN or not is_autre_precisez_name(q.shortcut, q.label):
+            continue
+        base = _AUTRE_SPLIT_RE.sub("", _strip_accents(q.shortcut.strip())).lower()
+        parent = closed_by_shortcut.get(base) if base else None
+        if parent is None:
+            parent = last_closed
+        if parent is not None:
+            parents[q.question_id] = parent.question_id
+    return parents
